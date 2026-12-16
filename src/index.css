@@ -1,0 +1,263 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+
+  /* Warm Atelier Cream Design System */
+  --bg-cream: #fbf6ee;
+  --surface-paper: #fffdf9;
+  --surface-sand: #f4ece0;
+  --surface-latte: #ebe0d0;
+  --surface-chip: #f6efe4;
+
+  --ink-espresso: #231a14;
+  --ink-walnut: #5e4d40;
+  --ink-taupe: #8a7868;
+
+  --accent-terracotta: #c25934;
+  --accent-terracotta-hover: #a94a28;
+  --accent-terracotta-soft: #faeae2;
+
+  --accent-sage: #2e7d5b;
+  --accent-sage-hover: #25684b;
+  --accent-sage-soft: #e3f2eb;
+
+  --accent-honey: #c47e17;
+  --accent-honey-soft: #fdf2dc;
+
+  --accent-clay: #ba3b3b;
+  --accent-clay-soft: #fbe8e8;
+
+  --border-warm: #e4d6c4;
+  --border-subtle: #eee3d4;
+
+  --shadow-paper: 0 2px 12px rgba(45, 30, 18, 0.05), 0 1px 2px rgba(45, 30, 18, 0.04);
+  --shadow-lift: 0 8px 24px rgba(45, 30, 18, 0.09), 0 2px 6px rgba(45, 30, 18, 0.05);
+  --shadow-accent: 0 6px 18px rgba(194, 89, 52, 0.28);
+  --shadow-sage: 0 6px 18px rgba(46, 125, 91, 0.25);
+
+  --font-display: "Newsreader", Georgia, "Times New Roman", serif;
+  --font-sans: "Plus Jakarta Sans", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-editorial {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Warm subtle ambient paper canvas texture */
+.atelier-canvas {
+  background-color: var(--bg-cream);
+  background-image:
+    radial-gradient(circle at 12% 8%, rgba(232, 165, 114, 0.14), transparent 36%),
+    radial-gradient(circle at 88% 92%, rgba(46, 125, 91, 0.08), transparent 40%);
+  color: var(--ink-espresso);
+}
+
+/* Warm scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(138, 120, 104, 0.28);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(138, 120, 104, 0.52);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+/* Tactile button & card micro-interactions */
+.btn-tactile {
+  transition:
+    transform 160ms var(--ease-spring),
+    background-color 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease,
+    box-shadow 200ms ease;
+}
+
+.btn-tactile:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.btn-tactile:active:not(:disabled) {
+  transform: translateY(0) scale(0.975);
+}
+
+.card-tactile {
+  transition:
+    transform 180ms var(--ease-spring),
+    background-color 180ms ease,
+    border-color 180ms ease,
+    box-shadow 200ms ease;
+}
+
+.card-tactile:hover {
+  transform: translateY(-1px);
+}
+
+/* Accessible warm focus rings */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--accent-terracotta);
+  outline-offset: 2px;
+}
+
+/* Custom warm range sliders */
+input[type="range"].warm-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].warm-slider::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 9999px;
+  background: #e3d5c3;
+}
+
+input[type="range"].warm-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  margin-top: -5px;
+  border-radius: 9999px;
+  background: var(--accent-terracotta);
+  border: 2.5px solid #fffdf9;
+  box-shadow: 0 2px 6px rgba(45, 30, 18, 0.24);
+  transition: transform 150ms var(--ease-spring), box-shadow 150ms ease;
+}
+
+input[type="range"].warm-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.16);
+  box-shadow: 0 3px 10px rgba(194, 89, 52, 0.38);
+}
+
+/* Subtle entrance & tab choreography */
+@keyframes riseIn {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes tabSwap {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes gentlePulseRing {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(46, 125, 91, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(46, 125, 91, 0);
+  }
+}
+
+@keyframes onAirPulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(194, 89, 52, 0.38);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(194, 89, 52, 0);
+  }
+}
+
+.anim-rise {
+  animation: riseIn 360ms var(--ease-spring) both;
+}
+
+.anim-tab {
+  animation: tabSwap 200ms var(--ease-spring) both;
+}
+
+.pulse-sage {
+  animation: gentlePulseRing 1.9s ease-in-out infinite;
+}
+
+.pulse-terracotta {
+  animation: onAirPulse 1.9s ease-in-out infinite;
+}
+
+/* Prompter vertical fade mask */
+.prompter-fade-mask {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(0, 0, 0, 0.85) 14%,
+    black 24%,
+    black 76%,
+    rgba(0, 0, 0, 0.85) 88%,
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(0, 0, 0, 0.85) 14%,
+    black 24%,
+    black 76%,
+    rgba(0, 0, 0, 0.85) 88%,
+    transparent 100%
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-rise,
+  .anim-tab,
+  .pulse-sage,
+  .pulse-terracotta {
+    animation: none !important;
+  }
+  .btn-tactile,
+  .card-tactile {
+    transition: none !important;
+  }
+}
