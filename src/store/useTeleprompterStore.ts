@@ -1,7 +1,9 @@
 import { create } from 'zustand';
 import { emit } from '@tauri-apps/api/event';
 import { load } from '@tauri-apps/plugin-store';
+import { getAiKeyStatus, saveAiApiKey } from '../lib/tauriCommands';
 import type {
+  AiKeyStatus,
   AiSettings,
   AppearanceSettings,
   MonitorInfo,
@@ -101,6 +103,13 @@ export const DEFAULT_AI: AiSettings = {
   targetMinutes: 0,
 };
 
+export const DEFAULT_AI_KEY_STATUS: AiKeyStatus = {
+  geminiSaved: false,
+  geminiMasked: '',
+  groqSaved: false,
+  groqMasked: '',
+};
+
 interface UndoOrganizeSnapshot {
   scriptId: string;
   title: string;
@@ -151,6 +160,7 @@ interface TeleprompterStore {
   playback: PlaybackSettings;
   voice: VoiceSettings;
   ai: AiSettings;
+  aiKeyStatus: AiKeyStatus;
   lastUndoSnapshot: UndoOrganizeSnapshot | null;
   voiceStatus: VoiceStatus;
   voiceModel: VoiceModelInfo;
@@ -169,6 +179,8 @@ interface TeleprompterStore {
   setProgress: (progress: PrompterProgress) => void;
   setVoiceStatus: (status: VoiceStatus) => void;
   setVoiceModel: (info: VoiceModelInfo) => void;
+  setAiKeyStatus: (status: AiKeyStatus) => void;
+  refreshAiKeyStatus: () => Promise<void>;
 
   selectScript: (id: string) => void;
   createScript: (title?: string, content?: string, folderId?: string | null) => string;
@@ -213,6 +225,7 @@ export const useTeleprompterStore = create<TeleprompterStore>((set, get) => ({
   playback: DEFAULT_PLAYBACK,
   voice: DEFAULT_VOICE,
   ai: DEFAULT_AI,
+  aiKeyStatus: DEFAULT_AI_KEY_STATUS,
   lastUndoSnapshot: null,
   voiceStatus: DEFAULT_VOICE_STATUS,
   voiceModel: DEFAULT_VOICE_MODEL,
@@ -226,6 +239,24 @@ export const useTeleprompterStore = create<TeleprompterStore>((set, get) => ({
       const store = await load(STORE_FILENAME);
       const saved = await store.get<PersistedData>('telepromaxData');
       if (saved && Array.isArray(saved.scripts) && saved.scripts.length > 0) {
+        const legacyGemini = saved.ai?.geminiApiKey?.trim() ?? '';
+        const legacyGroq = saved.ai?.groqApiKey?.trim() ?? '';
+
+        // Migrate any legacy plain-text keys into the DPAPI encrypted vault and wipe plain text
+        if (legacyGemini) {
+          await saveAiApiKey('gemini', legacyGemini).catch(() => {});
+        }
+        if (legacyGroq) {
+          await saveAiApiKey('groq', legacyGroq).catch(() => {});
+        }
+
+        const sanitizedAi: AiSettings = {
+          ...DEFAULT_AI,
+          ...(saved.ai ?? {}),
+          geminiApiKey: '',
+          groqApiKey: '',
+        };
+
         set({
           scripts: saved.scripts,
           folders: Array.isArray(saved.folders) ? saved.folders : [],
@@ -235,21 +266,33 @@ export const useTeleprompterStore = create<TeleprompterStore>((set, get) => ({
           appearance: { ...DEFAULT_APPEARANCE, ...saved.appearance },
           playback: { ...DEFAULT_PLAYBACK, ...saved.playback },
           voice: { ...DEFAULT_VOICE, ...(saved.voice ?? {}) },
-          ai: { ...DEFAULT_AI, ...(saved.ai ?? {}) },
+          ai: sanitizedAi,
           hydrated: true,
         });
+
+        if (legacyGemini || legacyGroq) {
+          void get().persist();
+        }
+        void get().refreshAiKeyStatus();
         return;
       }
     } catch {
       // Fallback gracefully if store plugin is unavailable
     }
     set({ hydrated: true });
+    void get().refreshAiKeyStatus();
   },
 
   persist: async () => {
     const { scripts, folders, activeScriptId, appearance, playback, voice, ai } = get();
     try {
       const store = await load(STORE_FILENAME);
+      // Never write plain-text API keys into telepromax-settings.json (stored in DPAPI vault instead)
+      const sanitizedAi: AiSettings = {
+        ...ai,
+        geminiApiKey: '',
+        groqApiKey: '',
+      };
       await store.set('telepromaxData', {
         scripts,
         folders,
@@ -257,7 +300,7 @@ export const useTeleprompterStore = create<TeleprompterStore>((set, get) => ({
         appearance,
         playback,
         voice,
-        ai,
+        ai: sanitizedAi,
       } satisfies PersistedData);
       await store.save();
     } catch {
@@ -306,6 +349,15 @@ export const useTeleprompterStore = create<TeleprompterStore>((set, get) => ({
   setProgress: (progress) => set({ progress, isPlaying: progress.isPlaying }),
   setVoiceStatus: (voiceStatus) => set({ voiceStatus }),
   setVoiceModel: (voiceModel) => set({ voiceModel }),
+  setAiKeyStatus: (aiKeyStatus) => set({ aiKeyStatus }),
+  refreshAiKeyStatus: async () => {
+    try {
+      const status = await getAiKeyStatus();
+      set({ aiKeyStatus: status });
+    } catch {
+      // Ignore outside Tauri
+    }
+  },
 
   selectScript: (id) => {
     set({ activeScriptId: id, isPlaying: false });

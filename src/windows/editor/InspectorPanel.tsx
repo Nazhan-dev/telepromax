@@ -13,6 +13,7 @@ import {
   Keyboard,
   KeyRound,
   Loader2,
+  Lock,
   Mic,
   Monitor,
   Palette,
@@ -29,11 +30,13 @@ import {
 } from 'lucide-react';
 import { useTeleprompterStore } from '../../store/useTeleprompterStore';
 import {
+  clearAiApiKey,
   deleteVoiceModel,
   downloadVoiceModel,
   getVoiceModelInfo,
   importVoiceModel,
   listMonitors,
+  saveAiApiKey,
   setAlwaysOnTop,
   setClickThrough,
   setStealthMode,
@@ -90,6 +93,7 @@ export const InspectorPanel: React.FC = () => {
     playback,
     voice,
     ai,
+    aiKeyStatus,
     lastUndoSnapshot,
     voiceStatus,
     voiceModel,
@@ -100,6 +104,8 @@ export const InspectorPanel: React.FC = () => {
     updatePlayback,
     updateVoice,
     updateAi,
+    setAiKeyStatus,
+    refreshAiKeyStatus,
     applyOrganizedScript,
     undoLastOrganize,
     setNativeState,
@@ -119,6 +125,8 @@ export const InspectorPanel: React.FC = () => {
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiSummary, setAiSummary] = useState<string | null>(null);
   const [customPrompt, setCustomPrompt] = useState('');
+  const [keyDraft, setKeyDraft] = useState('');
+  const [savingKey, setSavingKey] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
 
   useEffect(() => {
@@ -126,18 +134,20 @@ export const InspectorPanel: React.FC = () => {
     void getVoiceModelInfo()
       .then(setVoiceModel)
       .catch(() => {});
+    void refreshAiKeyStatus();
 
     let unsub: (() => void) | null = null;
-    void listen<VoiceModelProgress>('telepromax:voice-model-progress', (e) => {
+    const unsubPromise = listen<VoiceModelProgress>('telepromax:voice-model-progress', (e) => {
       setDlProgress(e.payload);
     }).then((u) => {
       unsub = u;
     });
+    void unsubPromise;
 
     return () => {
       if (unsub) unsub();
     };
-  }, [setVoiceModel]);
+  }, [refreshAiKeyStatus, setVoiceModel]);
 
   const refreshMics = async () => {
     try {
@@ -226,6 +236,39 @@ export const InspectorPanel: React.FC = () => {
     }
   };
 
+  const handleSaveVaultKey = async () => {
+    if (ai.provider === 'offline') return;
+    const trimmed = keyDraft.trim();
+    if (!trimmed) {
+      setAiError('Paste your API key before clicking Save Securely.');
+      return;
+    }
+    setAiError(null);
+    setSavingKey(true);
+    try {
+      const nextStatus = await saveAiApiKey(ai.provider, trimmed);
+      setAiKeyStatus(nextStatus);
+      setKeyDraft('');
+      setShowApiKey(false);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingKey(false);
+    }
+  };
+
+  const handleClearVaultKey = async () => {
+    if (ai.provider === 'offline') return;
+    setAiError(null);
+    try {
+      const nextStatus = await clearAiApiKey(ai.provider);
+      setAiKeyStatus(nextStatus);
+      setKeyDraft('');
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleOrganizeScript = async () => {
     const active = scripts.find((s) => s.id === activeScriptId) ?? scripts[0];
     if (!active) return;
@@ -237,11 +280,18 @@ export const InspectorPanel: React.FC = () => {
     const beforeParsed = parseScript(active.content);
 
     try {
+      const effectiveAi =
+        ai.provider === 'gemini'
+          ? { ...ai, geminiApiKey: keyDraft.trim() }
+          : ai.provider === 'groq'
+          ? { ...ai, groqApiKey: keyDraft.trim() }
+          : ai;
+
       const outcome = await organizeScriptSmart({
         title: active.title,
         content: active.content,
         wpm: playback.wpm,
-        ai,
+        ai: effectiveAi,
         customPrompt,
       });
 
@@ -1221,80 +1271,127 @@ export const InspectorPanel: React.FC = () => {
                 </div>
               </section>
 
-              {/* BYOK Key Card (Gemini / Groq) */}
-              {ai.provider !== 'offline' && (
-                <section className="space-y-2.5 p-3.5 rounded-2xl bg-[#fffdf9] border border-[#e4d6c4] shadow-[var(--shadow-paper)]">
-                  <div className="flex items-center justify-between">
-                    <span className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#5e4d40]">
-                      <KeyRound className="w-3.5 h-3.5 text-[#c25934]" />
-                      {ai.provider === 'gemini' ? 'Google AI Studio Key' : 'Groq Console Key'}
-                    </span>
-                    <span className="text-[10px] text-[#2e7d5b] font-semibold">Saved locally</span>
-                  </div>
+              {/* BYOK Key Card (Windows DPAPI Encrypted Vault) */}
+              {ai.provider !== 'offline' && (() => {
+                const isGemini = ai.provider === 'gemini';
+                const keySaved = isGemini ? aiKeyStatus.geminiSaved : aiKeyStatus.groqSaved;
+                const keyMasked = isGemini ? aiKeyStatus.geminiMasked : aiKeyStatus.groqMasked;
 
-                  <div className="relative flex items-center">
-                    <input
-                      type={showApiKey ? 'text' : 'password'}
-                      value={ai.provider === 'gemini' ? ai.geminiApiKey : ai.groqApiKey}
-                      onChange={(e) =>
-                        updateAi(
-                          ai.provider === 'gemini'
-                            ? { geminiApiKey: e.target.value }
-                            : { groqApiKey: e.target.value }
-                        )
-                      }
-                      placeholder={
-                        ai.provider === 'gemini'
-                          ? 'Paste free AIza... Gemini key'
-                          : 'Paste free gsk_... Groq key'
-                      }
-                      aria-label="Free API Key"
-                      className="w-full pl-2.5 pr-8 py-2 rounded-xl bg-[#fbf6ee] border border-[#e4d6c4] text-xs font-mono-num text-[#231a14] placeholder-[#9c8b7a]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowApiKey((v) => !v)}
-                      className="absolute right-2 p-1 text-[#8a7868] hover:text-[#231a14] cursor-pointer"
-                      aria-label={showApiKey ? 'Hide API key' : 'Show API key'}
-                    >
-                      {showApiKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    </button>
-                  </div>
+                return (
+                  <section className="space-y-2.5 p-3.5 rounded-2xl bg-[#fffdf9] border border-[#e4d6c4] shadow-[var(--shadow-paper)]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#5e4d40]">
+                        <KeyRound className="w-3.5 h-3.5 text-[#c25934]" />
+                        {isGemini ? 'Google AI Studio Key' : 'Groq Console Key'}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                          keySaved
+                            ? 'bg-[#e3f2eb] text-[#25684b] border border-[#2e7d5b]/30'
+                            : 'bg-[#f4ece0] text-[#8a7868]'
+                        }`}
+                        title="Encrypted with Windows DPAPI tied to your Windows account"
+                      >
+                        <Lock className="w-2.5 h-2.5" />
+                        {keySaved ? 'DPAPI Encrypted' : 'Not Saved'}
+                      </span>
+                    </div>
 
-                  <div>
-                    <label className="block text-[11px] font-medium text-[#5e4d40] mb-1">
-                      Model
-                    </label>
-                    {ai.provider === 'gemini' ? (
-                      <select
-                        value={ai.geminiModel}
-                        onChange={(e) => updateAi({ geminiModel: e.target.value })}
-                        className="w-full px-2.5 py-1.5 rounded-xl bg-[#fbf6ee] border border-[#e4d6c4] text-xs font-medium text-[#231a14]"
-                      >
-                        <option value="gemini-2.5-flash">gemini-2.5-flash (Recommended)</option>
-                        <option value="gemini-2.0-flash">gemini-2.0-flash</option>
-                      </select>
-                    ) : (
-                      <select
-                        value={ai.groqModel}
-                        onChange={(e) => updateAi({ groqModel: e.target.value })}
-                        className="w-full px-2.5 py-1.5 rounded-xl bg-[#fbf6ee] border border-[#e4d6c4] text-xs font-medium text-[#231a14]"
-                      >
-                        <option value="llama-3.3-70b-versatile">
-                          llama-3.3-70b-versatile (Recommended)
-                        </option>
-                        <option value="llama-3.1-8b-instant">llama-3.1-8b-instant (Ultra Fast)</option>
-                      </select>
+                    {keySaved && (
+                      <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-[#e3f2eb]/65 border border-[#2e7d5b]/25">
+                        <span className="font-mono-num text-[11px] font-semibold text-[#25684b]">
+                          {keyMasked}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleClearVaultKey()}
+                          className="text-[10px] font-semibold text-[#ba3b3b] hover:underline cursor-pointer"
+                        >
+                          Remove Key
+                        </button>
+                      </div>
                     )}
-                  </div>
 
-                  <p className="text-[10px] text-[#8a7868] leading-relaxed">
-                    {ai.provider === 'gemini'
-                      ? 'Free key from aistudio.google.com — stored only on your PC, never shared.'
-                      : 'Free key from console.groq.com — stored only on your PC, never shared.'}
-                  </p>
-                </section>
-              )}
+                    <div className="flex items-center gap-1.5">
+                      <div className="relative flex-1 flex items-center">
+                        <input
+                          type={showApiKey ? 'text' : 'password'}
+                          value={keyDraft}
+                          onChange={(e) => setKeyDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') void handleSaveVaultKey();
+                          }}
+                          placeholder={
+                            keySaved
+                              ? 'Paste new key to replace...'
+                              : isGemini
+                              ? 'Paste free AIza... Gemini key'
+                              : 'Paste free gsk_... Groq key'
+                          }
+                          aria-label="Free API Key"
+                          className="w-full pl-2.5 pr-8 py-2 rounded-xl bg-[#fbf6ee] border border-[#e4d6c4] text-xs font-mono-num text-[#231a14] placeholder-[#9c8b7a]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowApiKey((v) => !v)}
+                          className="absolute right-2 p-1 text-[#8a7868] hover:text-[#231a14] cursor-pointer"
+                          aria-label={showApiKey ? 'Hide API key' : 'Show API key'}
+                        >
+                          {showApiKey ? (
+                            <EyeOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={savingKey || !keyDraft.trim()}
+                        onClick={() => void handleSaveVaultKey()}
+                        className="btn-tactile px-2.5 py-2 rounded-xl bg-[#2e7d5b] hover:bg-[#25684b] disabled:opacity-45 text-[#fffdf9] text-[11px] font-semibold shrink-0 cursor-pointer"
+                      >
+                        {savingKey ? 'Saving...' : 'Save'}
+                      </button>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#5e4d40] mb-1">
+                        Model
+                      </label>
+                      {isGemini ? (
+                        <select
+                          value={ai.geminiModel}
+                          onChange={(e) => updateAi({ geminiModel: e.target.value })}
+                          className="w-full px-2.5 py-1.5 rounded-xl bg-[#fbf6ee] border border-[#e4d6c4] text-xs font-medium text-[#231a14]"
+                        >
+                          <option value="gemini-2.5-flash">gemini-2.5-flash (Recommended)</option>
+                          <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+                        </select>
+                      ) : (
+                        <select
+                          value={ai.groqModel}
+                          onChange={(e) => updateAi({ groqModel: e.target.value })}
+                          className="w-full px-2.5 py-1.5 rounded-xl bg-[#fbf6ee] border border-[#e4d6c4] text-xs font-medium text-[#231a14]"
+                        >
+                          <option value="llama-3.3-70b-versatile">
+                            llama-3.3-70b-versatile (Recommended)
+                          </option>
+                          <option value="llama-3.1-8b-instant">
+                            llama-3.1-8b-instant (Ultra Fast)
+                          </option>
+                        </select>
+                      )}
+                    </div>
+
+                    <p className="text-[10px] text-[#8a7868] leading-relaxed">
+                      {isGemini
+                        ? 'Free key from aistudio.google.com · Encrypted on disk using Windows DPAPI.'
+                        : 'Free key from console.groq.com · Encrypted on disk using Windows DPAPI.'}
+                    </p>
+                  </section>
+                );
+              })()}
 
               {/* Style & Formatting Options */}
               <section className="space-y-3 p-3.5 rounded-2xl bg-[#fffdf9] border border-[#e4d6c4] shadow-[var(--shadow-paper)]">

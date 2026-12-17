@@ -59,6 +59,13 @@ export interface AiOrganizeResponse {
   suggestedTitle?: string | null;
 }
 
+export interface AiKeyStatus {
+  geminiSaved: boolean;
+  geminiMasked: string;
+  groqSaved: boolean;
+  groqMasked: string;
+}
+
 export interface AppearanceSettings {
   fontSize: number; // px (20 - 96)
   lineHeight: number; // 1.2 - 2.2

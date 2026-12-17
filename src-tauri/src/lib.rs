@@ -101,6 +101,9 @@ pub fn run() {
             voice::import_voice_model,
             voice::delete_voice_model,
             ai::organize_script_with_ai,
+            ai::get_ai_key_status,
+            ai::save_ai_api_key,
+            ai::clear_ai_api_key,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TeleproMax");

@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  AiKeyStatus,
   AiOrganizeRequest,
   AiOrganizeResponse,
   MonitorInfo,
@@ -88,4 +89,19 @@ export async function organizeScriptWithAi(
   request: AiOrganizeRequest
 ): Promise<AiOrganizeResponse> {
   return invoke<AiOrganizeResponse>('organize_script_with_ai', { request });
+}
+
+export async function getAiKeyStatus(): Promise<AiKeyStatus> {
+  return invoke<AiKeyStatus>('get_ai_key_status');
+}
+
+export async function saveAiApiKey(
+  provider: 'gemini' | 'groq',
+  apiKey: string
+): Promise<AiKeyStatus> {
+  return invoke<AiKeyStatus>('save_ai_api_key', { provider, apiKey });
+}
+
+export async function clearAiApiKey(provider: 'gemini' | 'groq'): Promise<AiKeyStatus> {
+  return invoke<AiKeyStatus>('clear_ai_api_key', { provider });
 }
