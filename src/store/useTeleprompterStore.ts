@@ -2,12 +2,14 @@ import { create } from 'zustand';
 import { emit } from '@tauri-apps/api/event';
 import { load } from '@tauri-apps/plugin-store';
 import type {
+  AiSettings,
   AppearanceSettings,
   MonitorInfo,
   NativeState,
   PlaybackCommand,
   PlaybackSettings,
   PrompterProgress,
+  ScriptFolder,
   ScriptItem,
   SyncPayload,
   VoiceModelInfo,
@@ -86,6 +88,25 @@ export const DEFAULT_VOICE_MODEL: VoiceModelInfo = {
   modelName: 'vosk-model-small-en-us-0.15.tar.gz',
 };
 
+export const DEFAULT_AI: AiSettings = {
+  provider: 'offline',
+  geminiApiKey: '',
+  geminiModel: 'gemini-2.5-flash',
+  groqApiKey: '',
+  groqModel: 'llama-3.3-70b-versatile',
+  style: 'clean',
+  addChapters: true,
+  addCues: true,
+  addEmphasis: true,
+  targetMinutes: 0,
+};
+
+interface UndoOrganizeSnapshot {
+  scriptId: string;
+  title: string;
+  content: string;
+}
+
 export const DEFAULT_PLAYBACK: PlaybackSettings = {
   wpm: 145,
   countdownSeconds: 3,
@@ -113,19 +134,24 @@ export const DEFAULT_PROGRESS: PrompterProgress = {
 
 interface PersistedData {
   scripts: ScriptItem[];
+  folders?: ScriptFolder[];
   activeScriptId: string;
   appearance: AppearanceSettings;
   playback: PlaybackSettings;
   voice?: VoiceSettings;
+  ai?: AiSettings;
 }
 
 interface TeleprompterStore {
   hydrated: boolean;
   scripts: ScriptItem[];
+  folders: ScriptFolder[];
   activeScriptId: string;
   appearance: AppearanceSettings;
   playback: PlaybackSettings;
   voice: VoiceSettings;
+  ai: AiSettings;
+  lastUndoSnapshot: UndoOrganizeSnapshot | null;
   voiceStatus: VoiceStatus;
   voiceModel: VoiceModelInfo;
   nativeState: NativeState;
@@ -145,15 +171,24 @@ interface TeleprompterStore {
   setVoiceModel: (info: VoiceModelInfo) => void;
 
   selectScript: (id: string) => void;
-  createScript: (title?: string, content?: string) => string;
+  createScript: (title?: string, content?: string, folderId?: string | null) => string;
   updateActiveScript: (patch: Partial<Pick<ScriptItem, 'title' | 'content'>>) => void;
   duplicateScript: (id: string) => void;
   deleteScript: (id: string) => void;
+
+  createFolder: (name: string) => string;
+  renameFolder: (id: string, name: string) => void;
+  toggleFolderCollapsed: (id: string) => void;
+  deleteFolder: (id: string) => void;
+  moveScriptToFolder: (scriptId: string, folderId: string | null) => void;
 
   updateAppearance: (patch: Partial<AppearanceSettings>) => void;
   applyPreset: (preset: 'webcam-stealth' | 'linen-cream' | 'glass-studio' | 'minimal-ghost') => void;
   updatePlayback: (patch: Partial<PlaybackSettings>) => void;
   updateVoice: (patch: Partial<VoiceSettings>) => void;
+  updateAi: (patch: Partial<AiSettings>) => void;
+  applyOrganizedScript: (newContent: string, newTitle?: string | null) => void;
+  undoLastOrganize: () => void;
   adjustWpm: (delta: number) => void;
 
   sendPlaybackCommand: (cmd: PlaybackCommand) => Promise<void>;
@@ -172,10 +207,13 @@ function schedulePersist(fn: () => Promise<void>) {
 export const useTeleprompterStore = create<TeleprompterStore>((set, get) => ({
   hydrated: false,
   scripts: [WELCOME_SCRIPT],
+  folders: [],
   activeScriptId: WELCOME_SCRIPT.id,
   appearance: DEFAULT_APPEARANCE,
   playback: DEFAULT_PLAYBACK,
   voice: DEFAULT_VOICE,
+  ai: DEFAULT_AI,
+  lastUndoSnapshot: null,
   voiceStatus: DEFAULT_VOICE_STATUS,
   voiceModel: DEFAULT_VOICE_MODEL,
   nativeState: DEFAULT_NATIVE_STATE,
@@ -190,12 +228,14 @@ export const useTeleprompterStore = create<TeleprompterStore>((set, get) => ({
       if (saved && Array.isArray(saved.scripts) && saved.scripts.length > 0) {
         set({
           scripts: saved.scripts,
+          folders: Array.isArray(saved.folders) ? saved.folders : [],
           activeScriptId: saved.scripts.some((s) => s.id === saved.activeScriptId)
             ? saved.activeScriptId
             : saved.scripts[0].id,
           appearance: { ...DEFAULT_APPEARANCE, ...saved.appearance },
           playback: { ...DEFAULT_PLAYBACK, ...saved.playback },
           voice: { ...DEFAULT_VOICE, ...(saved.voice ?? {}) },
+          ai: { ...DEFAULT_AI, ...(saved.ai ?? {}) },
           hydrated: true,
         });
         return;
@@ -207,15 +247,17 @@ export const useTeleprompterStore = create<TeleprompterStore>((set, get) => ({
   },
 
   persist: async () => {
-    const { scripts, activeScriptId, appearance, playback, voice } = get();
+    const { scripts, folders, activeScriptId, appearance, playback, voice, ai } = get();
     try {
       const store = await load(STORE_FILENAME);
       await store.set('telepromaxData', {
         scripts,
+        folders,
         activeScriptId,
         appearance,
         playback,
         voice,
+        ai,
       } satisfies PersistedData);
       await store.save();
     } catch {
@@ -272,13 +314,18 @@ export const useTeleprompterStore = create<TeleprompterStore>((set, get) => ({
     schedulePersist(get().persist);
   },
 
-  createScript: (title = 'Untitled Script', content = '# Opening\nWrite your script here...\n') => {
+  createScript: (
+    title = 'Untitled Script',
+    content = '# Opening\nWrite your script here...\n',
+    folderId = null
+  ) => {
     const id = `script-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const newItem: ScriptItem = {
       id,
       title,
       content,
       updatedAt: Date.now(),
+      folderId,
     };
     set((s) => ({
       scripts: [newItem, ...s.scripts],
@@ -307,7 +354,7 @@ export const useTeleprompterStore = create<TeleprompterStore>((set, get) => ({
   duplicateScript: (id) => {
     const target = get().scripts.find((s) => s.id === id);
     if (!target) return;
-    get().createScript(`${target.title} (Copy)`, target.content);
+    get().createScript(`${target.title} (Copy)`, target.content, target.folderId ?? null);
   },
 
   deleteScript: (id) => {
@@ -318,6 +365,57 @@ export const useTeleprompterStore = create<TeleprompterStore>((set, get) => ({
     set({ scripts: remaining, activeScriptId: nextActive, isPlaying: false });
     void get().broadcastSync();
     void get().sendPlaybackCommand({ type: 'reset' });
+    schedulePersist(get().persist);
+  },
+
+  createFolder: (name) => {
+    const cleanName = name.trim() || 'New Folder';
+    const id = `folder-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    set((s) => ({
+      folders: [...s.folders, { id, name: cleanName, collapsed: false }],
+    }));
+    schedulePersist(get().persist);
+    return id;
+  },
+
+  renameFolder: (id, name) => {
+    const cleanName = name.trim();
+    if (!cleanName) return;
+    set((s) => ({
+      folders: s.folders.map((f) => (f.id === id ? { ...f, name: cleanName } : f)),
+    }));
+    schedulePersist(get().persist);
+  },
+
+  toggleFolderCollapsed: (id) => {
+    set((s) => ({
+      folders: s.folders.map((f) =>
+        f.id === id ? { ...f, collapsed: !f.collapsed } : f
+      ),
+    }));
+    schedulePersist(get().persist);
+  },
+
+  deleteFolder: (id) => {
+    set((s) => ({
+      folders: s.folders.filter((f) => f.id !== id),
+      scripts: s.scripts.map((sc) =>
+        sc.folderId === id ? { ...sc, folderId: null } : sc
+      ),
+    }));
+    void get().broadcastSync();
+    schedulePersist(get().persist);
+  },
+
+  moveScriptToFolder: (scriptId, folderId) => {
+    set((s) => ({
+      scripts: s.scripts.map((sc) =>
+        sc.id === scriptId ? { ...sc, folderId, updatedAt: Date.now() } : sc
+      ),
+      folders: folderId
+        ? s.folders.map((f) => (f.id === folderId ? { ...f, collapsed: false } : f))
+        : s.folders,
+    }));
     schedulePersist(get().persist);
   },
 
@@ -393,6 +491,59 @@ export const useTeleprompterStore = create<TeleprompterStore>((set, get) => ({
 
   updateVoice: (patch) => {
     set((s) => ({ voice: { ...s.voice, ...patch } }));
+    void get().broadcastSync();
+    schedulePersist(get().persist);
+  },
+
+  updateAi: (patch) => {
+    set((s) => ({ ai: { ...s.ai, ...patch } }));
+    schedulePersist(get().persist);
+  },
+
+  applyOrganizedScript: (newContent, newTitle) => {
+    const { scripts, activeScriptId } = get();
+    const current = scripts.find((s) => s.id === activeScriptId);
+    if (!current) return;
+
+    set({
+      lastUndoSnapshot: {
+        scriptId: current.id,
+        title: current.title,
+        content: current.content,
+      },
+      scripts: scripts.map((item) =>
+        item.id === activeScriptId
+          ? {
+              ...item,
+              content: newContent,
+              title: newTitle && newTitle.trim() ? newTitle.trim() : item.title,
+              updatedAt: Date.now(),
+            }
+          : item
+      ),
+    });
+    void get().broadcastSync();
+    void get().sendPlaybackCommand({ type: 'reset' });
+    schedulePersist(get().persist);
+  },
+
+  undoLastOrganize: () => {
+    const { lastUndoSnapshot, activeScriptId, scripts } = get();
+    if (!lastUndoSnapshot || lastUndoSnapshot.scriptId !== activeScriptId) return;
+
+    set({
+      scripts: scripts.map((item) =>
+        item.id === activeScriptId
+          ? {
+              ...item,
+              title: lastUndoSnapshot.title,
+              content: lastUndoSnapshot.content,
+              updatedAt: Date.now(),
+            }
+          : item
+      ),
+      lastUndoSnapshot: null,
+    });
     void get().broadcastSync();
     schedulePersist(get().persist);
   },

@@ -5,21 +5,26 @@ import {
   AlertCircle,
   CheckCircle2,
   Download,
+  Eye,
+  EyeOff,
   FlipHorizontal2,
   FlipVertical2,
   FolderOpen,
   Keyboard,
+  KeyRound,
   Loader2,
   Mic,
   Monitor,
   Palette,
   RefreshCw,
+  RotateCcw,
   RotateCw,
   Shield,
   Sparkles,
   Square,
   Trash2,
   Tv,
+  Wand2,
   Waves,
 } from 'lucide-react';
 import { useTeleprompterStore } from '../../store/useTeleprompterStore';
@@ -36,15 +41,19 @@ import {
   snapPrompterToWebcam,
 } from '../../lib/tauriCommands';
 import { listAudioInputDevices } from '../../engine/voiceController';
+import { organizeScriptSmart } from '../../engine/scriptOrganizer';
+import { parseScript } from '../../engine/scriptParser';
 import { VoiceWaveBars } from '../../components/VoiceWaveBars';
 import type {
+  AiOrganizeStyle,
+  AiProvider,
   FontFamilyOption,
   MirrorMode,
   VoiceModelProgress,
   WebcamAnchor,
 } from '../../types/teleprompter';
 
-type InspectorTab = 'window' | 'look' | 'voice' | 'hotkeys';
+type InspectorTab = 'window' | 'look' | 'voice' | 'ai' | 'hotkeys';
 
 function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.replace('#', '');
@@ -75,9 +84,13 @@ function getPreviewFontCss(opt: FontFamilyOption): string {
 
 export const InspectorPanel: React.FC = () => {
   const {
+    scripts,
+    activeScriptId,
     appearance,
     playback,
     voice,
+    ai,
+    lastUndoSnapshot,
     voiceStatus,
     voiceModel,
     nativeState,
@@ -86,6 +99,9 @@ export const InspectorPanel: React.FC = () => {
     applyPreset,
     updatePlayback,
     updateVoice,
+    updateAi,
+    applyOrganizedScript,
+    undoLastOrganize,
     setNativeState,
     setMonitors,
     setVoiceModel,
@@ -97,6 +113,13 @@ export const InspectorPanel: React.FC = () => {
   const [downloading, setDownloading] = useState(false);
   const [dlProgress, setDlProgress] = useState<VoiceModelProgress | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
+
+  // AI Script Organizer local state
+  const [organizing, setOrganizing] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiSummary, setAiSummary] = useState<string | null>(null);
+  const [customPrompt, setCustomPrompt] = useState('');
+  const [showApiKey, setShowApiKey] = useState(false);
 
   useEffect(() => {
     void listAudioInputDevices().then(setMics);
@@ -203,6 +226,43 @@ export const InspectorPanel: React.FC = () => {
     }
   };
 
+  const handleOrganizeScript = async () => {
+    const active = scripts.find((s) => s.id === activeScriptId) ?? scripts[0];
+    if (!active) return;
+
+    setAiError(null);
+    setAiSummary(null);
+    setOrganizing(true);
+
+    const beforeParsed = parseScript(active.content);
+
+    try {
+      const outcome = await organizeScriptSmart({
+        title: active.title,
+        content: active.content,
+        wpm: playback.wpm,
+        ai,
+        customPrompt,
+      });
+
+      applyOrganizedScript(outcome.organizedContent, outcome.suggestedTitle);
+      const afterParsed = parseScript(outcome.organizedContent);
+      const providerLabel =
+        outcome.usedProvider === 'offline'
+          ? 'Offline'
+          : outcome.usedProvider === 'gemini'
+          ? 'Gemini'
+          : 'Groq';
+      setAiSummary(
+        `Organized (${providerLabel}): ${beforeParsed.spokenWordCount} → ${afterParsed.spokenWordCount} words · ${afterParsed.sections.length} chapters`
+      );
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setOrganizing(false);
+    }
+  };
+
   const mirrorOptions: Array<{ id: MirrorMode; label: string; icon: React.ReactNode }> = [
     { id: 'none', label: 'Normal', icon: <Square className="w-3.5 h-3.5" /> },
     { id: 'horizontal', label: 'Mirror H', icon: <FlipHorizontal2 className="w-3.5 h-3.5" /> },
@@ -222,15 +282,16 @@ export const InspectorPanel: React.FC = () => {
       : 'none';
 
   return (
-    <aside className="w-84 shrink-0 flex flex-col bg-[#f4ece0]/85 border-l border-[#e4d6c4]">
+    <aside className="w-[360px] shrink-0 flex flex-col bg-[#f4ece0]/85 border-l border-[#e4d6c4]">
       {/* Inspector Tabs */}
       <div className="p-2.5 border-b border-[#e4d6c4]">
-        <div className="grid grid-cols-4 p-1 gap-1 rounded-xl bg-[#ebe0d0] border border-[#dfcfb9]">
+        <div className="grid grid-cols-5 p-1 gap-1 rounded-xl bg-[#ebe0d0] border border-[#dfcfb9]">
           {(
             [
               { id: 'window', label: 'Studio', icon: Monitor },
               { id: 'look', label: 'Display', icon: Palette },
               { id: 'voice', label: 'Voice', icon: Mic },
+              { id: 'ai', label: 'AI', icon: Wand2 },
               { id: 'hotkeys', label: 'Keys', icon: Keyboard },
             ] as const
           ).map(({ id, label, icon: Icon }) => (
@@ -243,8 +304,8 @@ export const InspectorPanel: React.FC = () => {
                   : 'text-[#5e4d40] hover:text-[#231a14]'
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
-              {label}
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              <span>{label}</span>
             </button>
           ))}
         </div>
@@ -1116,6 +1177,268 @@ export const InspectorPanel: React.FC = () => {
                   </p>
                 </section>
               )}
+            </>
+          )}
+
+          {tab === 'ai' && (
+            <>
+              {/* Engine Picker: Combo 1 (Offline) + Combo 2 (Free Gemini / Groq BYOK) */}
+              <section className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#5e4d40]">
+                    <Wand2 className="w-3.5 h-3.5 text-[#c25934]" />
+                    AI Script Organizer
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#e3f2eb] text-[#25684b] border border-[#2e7d5b]/30">
+                    Free Options
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'offline', label: 'Instant', sub: 'Offline · $0' },
+                      { id: 'gemini', label: 'Gemini', sub: 'Free Key' },
+                      { id: 'groq', label: 'Groq', sub: 'Free Key' },
+                    ] as Array<{ id: AiProvider; label: string; sub: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      onClick={() => {
+                        setAiError(null);
+                        updateAi({ provider: opt.id });
+                      }}
+                      className={`card-tactile text-left p-2 rounded-xl border cursor-pointer ${
+                        ai.provider === opt.id
+                          ? 'bg-[#fffdf9] border-[#c25934] shadow-[var(--shadow-paper)]'
+                          : 'bg-[#fffdf9]/60 border-[#e4d6c4] hover:bg-[#fffdf9]'
+                      }`}
+                    >
+                      <div className="font-bold text-[11px] text-[#231a14]">{opt.label}</div>
+                      <div className="text-[10px] text-[#8a7868] mt-0.5">{opt.sub}</div>
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              {/* BYOK Key Card (Gemini / Groq) */}
+              {ai.provider !== 'offline' && (
+                <section className="space-y-2.5 p-3.5 rounded-2xl bg-[#fffdf9] border border-[#e4d6c4] shadow-[var(--shadow-paper)]">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#5e4d40]">
+                      <KeyRound className="w-3.5 h-3.5 text-[#c25934]" />
+                      {ai.provider === 'gemini' ? 'Google AI Studio Key' : 'Groq Console Key'}
+                    </span>
+                    <span className="text-[10px] text-[#2e7d5b] font-semibold">Saved locally</span>
+                  </div>
+
+                  <div className="relative flex items-center">
+                    <input
+                      type={showApiKey ? 'text' : 'password'}
+                      value={ai.provider === 'gemini' ? ai.geminiApiKey : ai.groqApiKey}
+                      onChange={(e) =>
+                        updateAi(
+                          ai.provider === 'gemini'
+                            ? { geminiApiKey: e.target.value }
+                            : { groqApiKey: e.target.value }
+                        )
+                      }
+                      placeholder={
+                        ai.provider === 'gemini'
+                          ? 'Paste free AIza... Gemini key'
+                          : 'Paste free gsk_... Groq key'
+                      }
+                      aria-label="Free API Key"
+                      className="w-full pl-2.5 pr-8 py-2 rounded-xl bg-[#fbf6ee] border border-[#e4d6c4] text-xs font-mono-num text-[#231a14] placeholder-[#9c8b7a]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowApiKey((v) => !v)}
+                      className="absolute right-2 p-1 text-[#8a7868] hover:text-[#231a14] cursor-pointer"
+                      aria-label={showApiKey ? 'Hide API key' : 'Show API key'}
+                    >
+                      {showApiKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#5e4d40] mb-1">
+                      Model
+                    </label>
+                    {ai.provider === 'gemini' ? (
+                      <select
+                        value={ai.geminiModel}
+                        onChange={(e) => updateAi({ geminiModel: e.target.value })}
+                        className="w-full px-2.5 py-1.5 rounded-xl bg-[#fbf6ee] border border-[#e4d6c4] text-xs font-medium text-[#231a14]"
+                      >
+                        <option value="gemini-2.5-flash">gemini-2.5-flash (Recommended)</option>
+                        <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+                      </select>
+                    ) : (
+                      <select
+                        value={ai.groqModel}
+                        onChange={(e) => updateAi({ groqModel: e.target.value })}
+                        className="w-full px-2.5 py-1.5 rounded-xl bg-[#fbf6ee] border border-[#e4d6c4] text-xs font-medium text-[#231a14]"
+                      >
+                        <option value="llama-3.3-70b-versatile">
+                          llama-3.3-70b-versatile (Recommended)
+                        </option>
+                        <option value="llama-3.1-8b-instant">llama-3.1-8b-instant (Ultra Fast)</option>
+                      </select>
+                    )}
+                  </div>
+
+                  <p className="text-[10px] text-[#8a7868] leading-relaxed">
+                    {ai.provider === 'gemini'
+                      ? 'Free key from aistudio.google.com — stored only on your PC, never shared.'
+                      : 'Free key from console.groq.com — stored only on your PC, never shared.'}
+                  </p>
+                </section>
+              )}
+
+              {/* Style & Formatting Options */}
+              <section className="space-y-3 p-3.5 rounded-2xl bg-[#fffdf9] border border-[#e4d6c4] shadow-[var(--shadow-paper)]">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[#5e4d40]">
+                  Delivery Style &amp; Cues
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      { id: 'clean', label: 'Clean & Clear' },
+                      { id: 'conversational', label: 'Conversational' },
+                      { id: 'punchy', label: 'Short & Punchy' },
+                      { id: 'formal', label: 'Keynote / Formal' },
+                    ] as Array<{ id: AiOrganizeStyle; label: string }>
+                  ).map((st) => (
+                    <button
+                      key={st.id}
+                      onClick={() => updateAi({ style: st.id })}
+                      className={`btn-tactile py-2 px-2 rounded-xl border text-[11px] font-semibold cursor-pointer ${
+                        ai.style === st.id
+                          ? 'bg-[#faeae2] border-[#c25934]/50 text-[#c25934]'
+                          : 'bg-[#fbf6ee] border-[#e4d6c4] text-[#5e4d40] hover:text-[#231a14]'
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="space-y-2 pt-1 border-t border-[#eee3d4]">
+                  <label className="flex items-center justify-between cursor-pointer">
+                    <span className="font-medium text-[#231a14]">Auto-group # Chapters</span>
+                    <input
+                      type="checkbox"
+                      checked={ai.addChapters}
+                      onChange={(e) => updateAi({ addChapters: e.target.checked })}
+                      className="w-4 h-4 accent-[#c25934]"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between cursor-pointer">
+                    <span className="font-medium text-[#231a14]">Add [PAUSE] &amp; [SMILE] cues</span>
+                    <input
+                      type="checkbox"
+                      checked={ai.addCues}
+                      onChange={(e) => updateAi({ addCues: e.target.checked })}
+                      className="w-4 h-4 accent-[#c25934]"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between cursor-pointer">
+                    <span className="font-medium text-[#231a14]">Highlight **key words**</span>
+                    <input
+                      type="checkbox"
+                      checked={ai.addEmphasis}
+                      onChange={(e) => updateAi({ addEmphasis: e.target.checked })}
+                      className="w-4 h-4 accent-[#c25934]"
+                    />
+                  </label>
+                </div>
+
+                <div className="pt-1 border-t border-[#eee3d4]">
+                  <div className="flex justify-between text-[11px] text-[#5e4d40] mb-1.5">
+                    <span className="font-medium">Target Length</span>
+                    <span className="font-mono-num font-semibold text-[#c25934]">
+                      {ai.targetMinutes === 0
+                        ? 'Auto (Keep full)'
+                        : `${ai.targetMinutes} min (~${ai.targetMinutes * playback.wpm}w)`}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={10}
+                    step={1}
+                    value={ai.targetMinutes}
+                    onChange={(e) => updateAi({ targetMinutes: Number(e.target.value) })}
+                    className="warm-slider w-full"
+                    aria-label="Target speaking length in minutes"
+                  />
+                </div>
+
+                {ai.provider !== 'offline' && (
+                  <div className="pt-1 border-t border-[#eee3d4]">
+                    <label className="block text-[11px] font-medium text-[#5e4d40] mb-1">
+                      Extra Instructions (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={customPrompt}
+                      onChange={(e) => setCustomPrompt(e.target.value)}
+                      placeholder="e.g. Make intro hook stronger, add Malay greeting..."
+                      className="w-full px-2.5 py-2 rounded-xl bg-[#fbf6ee] border border-[#e4d6c4] text-xs text-[#231a14] placeholder-[#9c8b7a]"
+                    />
+                  </div>
+                )}
+              </section>
+
+              {/* Status & Action Buttons */}
+              {aiError && (
+                <div className="flex items-start gap-1.5 p-2.5 rounded-xl bg-[#fbe8e8] border border-[#ba3b3b]/30 text-[11px] text-[#8f2626]">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>{aiError}</span>
+                </div>
+              )}
+
+              {aiSummary && (
+                <div className="flex items-center gap-1.5 p-2.5 rounded-xl bg-[#e3f2eb] border border-[#2e7d5b]/35 text-[11px] font-medium text-[#25684b]">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{aiSummary}</span>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <button
+                  disabled={organizing}
+                  onClick={() => void handleOrganizeScript()}
+                  className="btn-tactile w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-[#c25934] hover:bg-[#a94a28] disabled:opacity-60 text-[#fffdf9] font-semibold text-xs shadow-[var(--shadow-accent)] cursor-pointer"
+                >
+                  {organizing ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Organizing Script...
+                    </>
+                  ) : (
+                    <>
+                      <Wand2 className="w-4 h-4" />
+                      Organize Active Script
+                    </>
+                  )}
+                </button>
+
+                {lastUndoSnapshot && lastUndoSnapshot.scriptId === activeScriptId && (
+                  <button
+                    onClick={() => {
+                      undoLastOrganize();
+                      setAiSummary(null);
+                    }}
+                    className="btn-tactile w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-[#fffdf9] hover:bg-[#ebe0d0] border border-[#e4d6c4] text-[#5e4d40] font-semibold text-[11px] cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Undo &amp; Restore Original Script
+                  </button>
+                )}
+              </div>
             </>
           )}
 

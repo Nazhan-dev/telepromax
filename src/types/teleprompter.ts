@@ -8,11 +8,55 @@ export type WebcamAnchor = 'top-center' | 'top-left' | 'top-right' | 'center';
 
 export type FontFamilyOption = 'sans' | 'serif' | 'mono' | 'high-legibility';
 
+export interface ScriptFolder {
+  id: string;
+  name: string;
+  collapsed?: boolean;
+}
+
 export interface ScriptItem {
   id: string;
   title: string;
   content: string;
   updatedAt: number;
+  folderId?: string | null;
+}
+
+export type AiProvider = 'offline' | 'gemini' | 'groq';
+
+export type AiOrganizeStyle = 'clean' | 'conversational' | 'punchy' | 'formal';
+
+export interface AiSettings {
+  provider: AiProvider;
+  geminiApiKey: string;
+  geminiModel: string;
+  groqApiKey: string;
+  groqModel: string;
+  style: AiOrganizeStyle;
+  addChapters: boolean;
+  addCues: boolean;
+  addEmphasis: boolean;
+  targetMinutes: number; // 0 = Auto (preserve length)
+}
+
+export interface AiOrganizeRequest {
+  provider: 'gemini' | 'groq';
+  apiKey: string;
+  model: string;
+  title: string;
+  content: string;
+  style: AiOrganizeStyle;
+  wpm: number;
+  targetMinutes: number;
+  addChapters: boolean;
+  addCues: boolean;
+  addEmphasis: boolean;
+  customPrompt: string;
+}
+
+export interface AiOrganizeResponse {
+  organizedContent: string;
+  suggestedTitle?: string | null;
 }
 
 export interface AppearanceSettings {

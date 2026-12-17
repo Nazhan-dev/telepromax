@@ -1,3 +1,4 @@
+mod ai;
 mod commands;
 mod tray;
 mod voice;
@@ -99,6 +100,7 @@ pub fn run() {
             voice::download_voice_model,
             voice::import_voice_model,
             voice::delete_voice_model,
+            ai::organize_script_with_ai,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TeleproMax");

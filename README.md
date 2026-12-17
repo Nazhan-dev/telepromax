@@ -12,7 +12,10 @@ A native Windows teleprompter desktop app built with **Tauri v2 (Rust + React/Ty
 - **Voice-Activated Scrolling (Phase 2 — 100% Offline)**:
   - **Voice-Flow (Instant VAD)**: Zero-download speech-band energy tracking that scrolls smoothly while you speak and pauses cleanly when you breathe or stop (works in any language).
   - **Word-Sync AI (Offline Vosk ASR)**: Local WebAssembly speech recognition + monotonic fuzzy word alignment with live spoken-word highlighting and 1-click ~40 MB model download (plus custom `.tar.gz` language model import).
-- **Cue Formatting & Script Library**: Local auto-saved script library, `.txt`/`.md` import & export, `# Chapter` jump markers, `[PAUSE]`/`[SMILE]` stage cue badges, and `**emphasis**` highlights.
+- **AI Script Organizer (`AI` Tab)**:
+  - **Instant (Offline · Free)**: Zero-setup heuristic formatter that cleans messy notes/bullets, splits long sentences into breath-friendly beats, and adds `# Chapter` markers, `[PAUSE]`/`[SMILE]` cues, and `**emphasis**`.
+  - **Free Cloud AI (Gemini / Groq BYOK)**: Optional Bring-Your-Own-Key integration for Google AI Studio (Gemini) or Groq Console for full LLM restructuring, tone styling, and target reading-time trimming, with **1-click Undo**.
+- **Script Folders & Cue Library**: Collapsible script folders with drag-and-drop & click-to-move organization, local auto-save, `.txt`/`.md` import & export, `# Chapter` jump markers, `[PAUSE]`/`[SMILE]` stage cue badges, and `**emphasis**` highlights.
 - **System Tray Safety Net**: Always recover or unlock click-through mode from the Windows tray icon.
 
 ## Global Hotkeys

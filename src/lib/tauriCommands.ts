@@ -1,5 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { MonitorInfo, NativeState, VoiceModelInfo, WebcamAnchor } from '../types/teleprompter';
+import type {
+  AiOrganizeRequest,
+  AiOrganizeResponse,
+  MonitorInfo,
+  NativeState,
+  VoiceModelInfo,
+  WebcamAnchor,
+} from '../types/teleprompter';
 
 export async function getNativeState(): Promise<NativeState> {
   return invoke<NativeState>('get_native_state');
@@ -75,4 +82,10 @@ export async function importVoiceModel(sourcePath: string): Promise<VoiceModelIn
 
 export async function deleteVoiceModel(): Promise<VoiceModelInfo> {
   return invoke<VoiceModelInfo>('delete_voice_model');
+}
+
+export async function organizeScriptWithAi(
+  request: AiOrganizeRequest
+): Promise<AiOrganizeResponse> {
+  return invoke<AiOrganizeResponse>('organize_script_with_ai', { request });
 }
