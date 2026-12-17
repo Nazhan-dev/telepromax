@@ -104,6 +104,7 @@ pub fn run() {
             ai::get_ai_key_status,
             ai::save_ai_api_key,
             ai::clear_ai_api_key,
+            ai::list_ai_models,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TeleproMax");

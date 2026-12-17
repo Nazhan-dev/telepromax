@@ -12,26 +12,182 @@ export interface OrganizeParams {
 export interface OrganizeOutcome {
   organizedContent: string;
   suggestedTitle?: string | null;
+  extractedPlaceholders: string[];
   usedProvider: 'offline' | 'gemini' | 'groq';
+}
+
+const KNOWN_STAGE_CUES = new Set([
+  'PAUSE',
+  'BREATHE',
+  'SMILE',
+  'SLOW DOWN',
+  'BEAT',
+  'CLICK',
+  'NEXT SLIDE',
+  'LOOK AT CAMERA',
+  'NOD',
+  'EYES UP',
+]);
+
+function toSmartTitleCase(text: string): string {
+  const letters = text.replace(/[^A-Za-z]/g, '');
+  const isAllUpper = letters.length >= 4 && letters === letters.toUpperCase();
+  if (!isAllUpper) return text.trim();
+
+  const minorWords = new Set(['and', 'or', 'of', 'the', 'in', 'on', 'at', 'to', 'for', 'a', 'an']);
+  return text
+    .trim()
+    .split(/\s+/)
+    .map((word, idx) => {
+      if (/\d/.test(word) && /[A-Z]/.test(word)) return word;
+      const lower = word.toLowerCase();
+      if (idx > 0 && minorWords.has(lower)) return lower;
+      return lower.charAt(0).toUpperCase() + lower.slice(1);
+    })
+    .join(' ');
+}
+
+/**
+ * Detect slide or major presentation section headers such as:
+ * - `[SLIDE 1 — COVER SLIDE | 0:00–0:38]`
+ * - `[SLIDE 2 — INTRODUCTION & BACKGROUND | 0:38–2:25]`
+ * - `SLIDE 3 - Methodology`
+ * - `Part 2: Findings` / `Section 1 — Intro`
+ */
+function parseSlideHeaderLine(trimmed: string): { slideNum: number | null; heading: string } | null {
+  if (/^#\s+/.test(trimmed)) {
+    const title = trimmed.replace(/^#\s+/, '').trim();
+    const numMatch = title.match(/\b(?:slide|part|section)\s+(\d+)\b/i);
+    return {
+      slideNum: numMatch ? Number(numMatch[1]) : null,
+      heading: `# ${title}`,
+    };
+  }
+
+  let inner = trimmed;
+  const isBracketed = inner.startsWith('[') && inner.endsWith(']');
+  if (isBracketed) {
+    inner = inner.slice(1, -1).trim();
+  }
+
+  const headerMatch = inner.match(
+    /^(slide|part|section)\s+(\d+)(?:\s*([—–:\-|]+)\s*(.+))?$/i
+  );
+  if (!headerMatch) return null;
+
+  const label = headerMatch[1].charAt(0).toUpperCase() + headerMatch[1].slice(1).toLowerCase();
+  const slideNum = Number(headerMatch[2]);
+  let rest = (headerMatch[4] ?? '').trim();
+
+  let timeSuffix = '';
+  const pipeIdx = rest.indexOf('|');
+  if (pipeIdx !== -1) {
+    const afterPipe = rest.slice(pipeIdx + 1).trim();
+    rest = rest.slice(0, pipeIdx).trim();
+    if (afterPipe) {
+      timeSuffix = ` (${afterPipe})`;
+    }
+  }
+
+  const formattedRest = rest ? ` — ${toSmartTitleCase(rest)}` : '';
+  return {
+    slideNum,
+    heading: `# ${label} ${slideNum}${formattedRest}${timeSuffix}`,
+  };
+}
+
+/**
+ * Detect standalone sub-section labels on their own line, such as:
+ * - `(Why Sleep Matters)` -> `## Why Sleep Matters`
+ * - `(Classroom Impact)` -> `## Classroom Impact`
+ * Never touches inline citations like `As Izadi et al. (2026) highlight...`.
+ */
+function parseSubsectionLine(trimmed: string): string | null {
+  if (/^#{2,6}\s+/.test(trimmed)) {
+    const title = trimmed.replace(/^#+\s*/, '').trim();
+    return title ? `## ${title}` : null;
+  }
+
+  if (trimmed.startsWith('(') && trimmed.endsWith(')') && !trimmed.slice(1, -1).includes('(')) {
+    const inner = trimmed.slice(1, -1).trim();
+    const words = inner.split(/\s+/).filter(Boolean);
+    if (words.length >= 1 && words.length <= 9 && !/[.!?]$/.test(inner)) {
+      return `## ${toSmartTitleCase(inner)}`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Option 2 cleaner:
+ * - Preserves real stage cues like `[PAUSE]`, `[SMILE]`, `[BREATHE]`.
+ * - Strips disturbing brackets from inline placeholders (`[Name 1]` -> `Name 1`,
+ *   `[Member 2’s Name]` -> `Member 2’s Name`, `{Topic}` -> `Topic`) so spoken prose
+ *   reads cleanly with zero bracket clutter, while tracking every placeholder name.
+ */
+export function extractAndCleanPlaceholders(line: string): {
+  cleaned: string;
+  found: string[];
+} {
+  const found: string[] = [];
+  const seen = new Set<string>();
+
+  const record = (name: string) => {
+    if (name && !seen.has(name)) {
+      seen.add(name);
+      found.push(name);
+    }
+  };
+
+  let cleaned = line.replace(/\[([^\]]+)\]/g, (_full, rawInner: string) => {
+    const inner = rawInner.trim();
+    const upper = inner.toUpperCase();
+    if (KNOWN_STAGE_CUES.has(upper)) {
+      return `[${upper}]`;
+    }
+    record(inner);
+    return inner;
+  });
+
+  cleaned = cleaned.replace(/\{([^}]+)\}/g, (_full, rawInner: string) => {
+    const inner = rawInner.trim();
+    record(inner);
+    return inner;
+  });
+
+  return { cleaned, found };
+}
+
+export function scanRawBracketPlaceholders(content: string): string[] {
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (!trimmed || parseSlideHeaderLine(trimmed)) continue;
+    const { found: lineFound } = extractAndCleanPlaceholders(trimmed);
+    for (const item of lineFound) {
+      if (!seen.has(item)) {
+        seen.add(item);
+        found.push(item);
+      }
+    }
+  }
+  return found;
 }
 
 function splitIntoSentences(text: string): string[] {
   const normalized = text.replace(/\s+/g, ' ').trim();
   if (!normalized) return [];
-  // Split after . ! ? followed by whitespace
-  const parts = normalized.split(/(?<=[.!?])\s+(?=[A-Z0-9"'(\[*#])/);
+  const parts = normalized.split(/(?<=[.!?])\s+(?=[A-Z0-9"'(\[*#{])/);
   return parts.map((p) => p.trim()).filter(Boolean);
 }
 
-/**
- * Break overly long sentences at natural spoken pause boundaries so eyes
- * sweep minimally when reading from a teleprompter.
- */
 function splitLongSentence(sentence: string, maxWords: number): string[] {
   const words = sentence.split(/\s+/).filter(Boolean);
   if (words.length <= maxWords) return [sentence];
 
-  // Try splitting at clause punctuation (semicolon, em-dash, comma) near the midpoint
   const clauseRegex = /(?:[;—]|,\s+(?:and|but|so|because|which|while|though|yet)\b|,\s+)/gi;
   const matches = [...sentence.matchAll(clauseRegex)];
 
@@ -68,39 +224,33 @@ function cleanBulletOrPrefix(line: string): { isHeading: boolean; text: string }
   if (!trimmed) return { isHeading: false, text: '' };
 
   if (/^#{1,6}\s+/.test(trimmed)) {
-    return { isHeading: true, text: `# ${trimmed.replace(/^#+\s*/, '').trim()}` };
+    return { isHeading: true, text: trimmed };
   }
 
-  // Convert markdown bullets or numbered list prefixes into clean spoken lines
   const deBulleted = trimmed
     .replace(/^[-*•+]\s+/, '')
     .replace(/^\d+[.)]\s+/, '')
     .trim();
 
-  // Capitalize first letter if bullet was lowercase
   if (!deBulleted) return { isHeading: false, text: '' };
   const polished =
     /^[a-z]/.test(deBulleted)
       ? deBulleted[0].toUpperCase() + deBulleted.slice(1)
       : deBulleted;
 
-  // Ensure terminal punctuation on bullet items so pacing reads naturally
-  const punctuated = /[.!?\]]$/.test(polished) ? polished : `${polished}.`;
+  const punctuated = /[.!?\]}]$/.test(polished) ? polished : `${polished}.`;
   return { isHeading: false, text: punctuated };
 }
 
 function applySafeEmphasis(line: string): string {
-  // Skip lines that already have **bold** or # headings
   if (line.includes('**') || line.trim().startsWith('#')) return line;
 
-  // Emphasize strong numbers/percentages/currencies (e.g. 40%, $100, 3x)
   let updated = line.replace(
     /(^|[\s(])(\d+(?:\.\d+)?%|\$\d+(?:,\d{3})*(?:\.\d+)?|\d+x)(?=$|[\s.,!?;:)])/g,
     '$1**$2**'
   );
   if (updated !== line) return updated;
 
-  // Otherwise highlight a strong phrase right after a colon or leading imperative if concise
   const colonMatch = updated.match(/^([A-Z][^:]{2,28}:)\s+/);
   if (colonMatch) {
     updated = `**${colonMatch[1]}** ${updated.slice(colonMatch[0].length)}`;
@@ -108,12 +258,7 @@ function applySafeEmphasis(line: string): string {
   return updated;
 }
 
-/**
- * Built-in Offline Smart Organizer (Rule-based, $0, zero setup).
- * Cleans messy notes, converts bullets into spoken beats, breaks long lines,
- * and adds # Chapter markers, [PAUSE]/[BREATHE] cues, and **emphasis**.
- */
-export function organizeScriptOffline(
+export function organizeScriptOfflineDetailed(
   content: string,
   options: {
     style: AiOrganizeStyle;
@@ -123,71 +268,183 @@ export function organizeScriptOffline(
     wpm: number;
     targetMinutes: number;
   }
-): string {
+): { organizedContent: string; extractedPlaceholders: string[] } {
   const rawLines = content.replace(/\r\n/g, '\n').split('\n');
 
+  interface Block {
+    kind: 'slide' | 'subsection' | 'paragraph';
+    slideNum?: number | null;
+    text: string;
+  }
+
+  const blocks: Block[] = [];
+  const extractedPlaceholders: string[] = [];
+  const seenPlaceholders = new Set<string>();
+  let paraLines: string[] = [];
+
+  const flushParagraph = () => {
+    if (paraLines.length === 0) return;
+    const joined = paraLines.join(' ').replace(/\s+/g, ' ').trim();
+    paraLines = [];
+    if (!joined) return;
+    const { cleaned, found } = extractAndCleanPlaceholders(joined);
+    for (const p of found) {
+      if (!seenPlaceholders.has(p)) {
+        seenPlaceholders.add(p);
+        extractedPlaceholders.push(p);
+      }
+    }
+    blocks.push({ kind: 'paragraph', text: cleaned });
+  };
+
+  for (const rawLine of rawLines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      flushParagraph();
+      continue;
+    }
+
+    const slideHeader = parseSlideHeaderLine(trimmed);
+    if (slideHeader) {
+      flushParagraph();
+      blocks.push({
+        kind: 'slide',
+        slideNum: slideHeader.slideNum,
+        text: slideHeader.heading,
+      });
+      continue;
+    }
+
+    const subHeader = parseSubsectionLine(trimmed);
+    if (subHeader) {
+      flushParagraph();
+      blocks.push({ kind: 'subsection', text: subHeader });
+      continue;
+    }
+
+    paraLines.push(trimmed);
+  }
+  flushParagraph();
+
+  if (blocks.length === 0) {
+    return { organizedContent: content.trim(), extractedPlaceholders };
+  }
+
+  // If opening spoken content precedes `# Slide 2` (or Slide N > 1), prepend `# Slide 1 — Opening & Introduction`
+  if (options.addChapters) {
+    const firstSlideIdx = blocks.findIndex((b) => b.kind === 'slide');
+    const firstSlideNum = firstSlideIdx >= 0 ? blocks[firstSlideIdx].slideNum : null;
+    const hasContentBeforeFirstSlide =
+      firstSlideIdx > 0 && blocks.slice(0, firstSlideIdx).some((b) => b.kind === 'paragraph');
+
+    if (
+      hasContentBeforeFirstSlide &&
+      (firstSlideNum === null || firstSlideNum === undefined || firstSlideNum > 1)
+    ) {
+      blocks.unshift({
+        kind: 'slide',
+        slideNum: 1,
+        text: '# Slide 1 — Opening & Introduction',
+      });
+    }
+  }
+
+  // Option 2 Strict Verbatim Mode: preserves 100% of spoken words & order
+  if (options.style === 'preserve') {
+    const hasAnySlide = blocks.some((b) => b.kind === 'slide');
+    const paraCount = blocks.filter((b) => b.kind === 'paragraph').length;
+
+    const lines: string[] = [];
+    let paraSeen = 0;
+
+    for (const block of blocks) {
+      if (block.kind === 'slide') {
+        if (lines.length > 0) lines.push('');
+        lines.push(block.text);
+        lines.push('');
+        continue;
+      }
+
+      if (block.kind === 'subsection') {
+        lines.push(block.text);
+        continue;
+      }
+
+      if (options.addChapters && !hasAnySlide && paraCount >= 4) {
+        if (paraSeen === 0) {
+          lines.push('# Opening');
+          lines.push('');
+        } else if (paraSeen === 1) {
+          lines.push('');
+          lines.push('# Main Points');
+          lines.push('');
+        } else if (paraSeen === paraCount - 1) {
+          lines.push('');
+          lines.push('# Wrap-Up');
+          lines.push('');
+        }
+      }
+
+      let text = block.text;
+      if (options.addEmphasis) {
+        text = applySafeEmphasis(text);
+      }
+      if (options.addCues && !/\[[A-Z0-9 _-]+\]/.test(text) && paraSeen > 0 && paraSeen % 2 === 0) {
+        text = `${text} [PAUSE]`;
+      }
+
+      lines.push(text);
+      lines.push('');
+      paraSeen++;
+    }
+
+    return {
+      organizedContent: lines
+        .join('\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim(),
+      extractedPlaceholders,
+    };
+  }
+
+  // Editorial formatting styles (clean / conversational / punchy / formal)
   interface Beat {
-    kind: 'heading' | 'beat';
+    kind: 'slide' | 'subsection' | 'beat';
     text: string;
   }
 
   const rawBeats: Beat[] = [];
-  let paragraphBuffer: string[] = [];
+  const maxWordsPerLine =
+    options.style === 'punchy' ? 14 : options.style === 'conversational' ? 18 : 22;
 
-  const flushParagraphBuffer = () => {
-    if (paragraphBuffer.length === 0) return;
-    const joined = paragraphBuffer.join(' ');
-    paragraphBuffer = [];
-    const sentences = splitIntoSentences(joined);
-    const maxWordsPerLine =
-      options.style === 'punchy' ? 14 : options.style === 'conversational' ? 18 : 22;
-
-    for (const sentence of sentences) {
-      const capped =
-        /^[a-z]/.test(sentence) ? sentence[0].toUpperCase() + sentence.slice(1) : sentence;
-      const chunks = splitLongSentence(capped, maxWordsPerLine);
-      for (const chunk of chunks) {
-        rawBeats.push({ kind: 'beat', text: chunk });
-      }
+  for (const block of blocks) {
+    if (block.kind === 'slide') {
+      rawBeats.push({ kind: 'slide', text: block.text });
+      continue;
     }
-  };
-
-  for (const line of rawLines) {
-    const trimmed = line.trim();
-    if (!trimmed) {
-      flushParagraphBuffer();
+    if (block.kind === 'subsection') {
+      rawBeats.push({ kind: 'subsection', text: block.text });
       continue;
     }
 
-    const isBullet = /^([-*•+]|\d+[.)])\s+/.test(trimmed);
-    const cleaned = cleanBulletOrPrefix(trimmed);
-    if (!cleaned.text) continue;
-
-    if (cleaned.isHeading) {
-      flushParagraphBuffer();
-      rawBeats.push({ kind: 'heading', text: cleaned.text });
-    } else if (isBullet) {
-      flushParagraphBuffer();
-      const maxWords = options.style === 'punchy' ? 14 : 20;
-      for (const chunk of splitLongSentence(cleaned.text, maxWords)) {
+    const cleaned = cleanBulletOrPrefix(block.text);
+    const sentences = splitIntoSentences(cleaned.text);
+    for (const sentence of sentences) {
+      const capped =
+        /^[a-z]/.test(sentence) ? sentence[0].toUpperCase() + sentence.slice(1) : sentence;
+      for (const chunk of splitLongSentence(capped, maxWordsPerLine)) {
         rawBeats.push({ kind: 'beat', text: chunk });
       }
-    } else {
-      paragraphBuffer.push(trimmed);
     }
   }
-  flushParagraphBuffer();
 
-  if (rawBeats.length === 0) return content.trim();
-
-  // Optional target reading time trimming when user specifies > 0 minutes
   let workingBeats = rawBeats;
   if (options.targetMinutes > 0 && options.wpm > 0) {
     const wordBudget = options.targetMinutes * options.wpm;
     let runningWords = 0;
     const kept: Beat[] = [];
     for (const b of rawBeats) {
-      if (b.kind === 'heading') {
+      if (b.kind !== 'beat') {
         kept.push(b);
         continue;
       }
@@ -202,32 +459,37 @@ export function organizeScriptOffline(
     workingBeats = kept;
   }
 
-  const hasExistingHeadings = workingBeats.some((b) => b.kind === 'heading');
+  const hasExistingSlides = workingBeats.some((b) => b.kind === 'slide');
   const beatOnlyCount = workingBeats.filter((b) => b.kind === 'beat').length;
-
-  // Group into # Opening / # Main Points / # Wrap-Up if no chapters exist yet
   const outputLines: string[] = [];
   let beatCounter = 0;
-  const openEnd = 1;
   const wrapStart = Math.max(2, beatOnlyCount - 1);
 
-  for (let i = 0; i < workingBeats.length; i++) {
-    const item = workingBeats[i];
-    if (item.kind === 'heading') {
+  for (const item of workingBeats) {
+    if (item.kind === 'slide') {
+      if (outputLines.length > 0) outputLines.push('');
+      outputLines.push(item.text);
+      outputLines.push('');
+      continue;
+    }
+    if (item.kind === 'subsection') {
       if (outputLines.length > 0) outputLines.push('');
       outputLines.push(item.text);
       continue;
     }
 
-    if (options.addChapters && !hasExistingHeadings && beatOnlyCount >= 4) {
+    if (options.addChapters && !hasExistingSlides && beatOnlyCount >= 4) {
       if (beatCounter === 0) {
         outputLines.push('# Opening');
-      } else if (beatCounter === openEnd) {
+        outputLines.push('');
+      } else if (beatCounter === 1) {
         outputLines.push('');
         outputLines.push('# Key Points');
+        outputLines.push('');
       } else if (beatCounter === wrapStart) {
         outputLines.push('');
         outputLines.push('# Wrap-Up');
+        outputLines.push('');
       }
     }
 
@@ -236,15 +498,11 @@ export function organizeScriptOffline(
       lineText = applySafeEmphasis(lineText);
     }
 
-    // Add natural stage cues sparingly without duplicating existing cues
     const alreadyHasCue = /\[[A-Z0-9 _-]+\]/.test(lineText);
     if (options.addCues && !alreadyHasCue) {
-      if (beatCounter === 0 && !lineText.includes('[SMILE]')) {
+      if (beatCounter === 0) {
         lineText = `${lineText} [SMILE]`;
-      } else if (
-        lineText.endsWith('?') ||
-        (beatCounter > 0 && beatCounter % 3 === 0)
-      ) {
+      } else if (lineText.endsWith('?') || (beatCounter > 0 && beatCounter % 3 === 0)) {
         lineText = `${lineText} [PAUSE]`;
       } else if (options.style === 'conversational' && beatCounter === wrapStart) {
         lineText = `[BREATHE] ${lineText}`;
@@ -258,10 +516,27 @@ export function organizeScriptOffline(
     beatCounter++;
   }
 
-  return outputLines
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  return {
+    organizedContent: outputLines
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim(),
+    extractedPlaceholders,
+  };
+}
+
+export function organizeScriptOffline(
+  content: string,
+  options: {
+    style: AiOrganizeStyle;
+    addChapters: boolean;
+    addCues: boolean;
+    addEmphasis: boolean;
+    wpm: number;
+    targetMinutes: number;
+  }
+): string {
+  return organizeScriptOfflineDetailed(content, options).organizedContent;
 }
 
 export async function organizeScriptSmart(
@@ -273,7 +548,7 @@ export async function organizeScriptSmart(
   }
 
   if (ai.provider === 'offline') {
-    const organizedContent = organizeScriptOffline(content, {
+    const detailed = organizeScriptOfflineDetailed(content, {
       style: ai.style,
       addChapters: ai.addChapters,
       addCues: ai.addCues,
@@ -282,11 +557,13 @@ export async function organizeScriptSmart(
       targetMinutes: ai.targetMinutes,
     });
     return {
-      organizedContent,
+      organizedContent: detailed.organizedContent,
+      extractedPlaceholders: detailed.extractedPlaceholders,
       usedProvider: 'offline',
     };
   }
 
+  const preExtracted = scanRawBracketPlaceholders(content);
   const apiKey = ai.provider === 'gemini' ? ai.geminiApiKey : ai.groqApiKey;
   const model = ai.provider === 'gemini' ? ai.geminiModel : ai.groqModel;
 
@@ -308,6 +585,7 @@ export async function organizeScriptSmart(
   return {
     organizedContent: res.organizedContent,
     suggestedTitle: res.suggestedTitle,
+    extractedPlaceholders: preExtracted,
     usedProvider: ai.provider,
   };
 }

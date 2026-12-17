@@ -959,11 +959,34 @@ export const PrompterApp: React.FC = () => {
                 <div
                   key={block.id}
                   data-section-id={block.id}
-                  className="font-semibold uppercase tracking-widest mb-3 mt-5 pb-1 border-b"
+                  className="font-semibold uppercase tracking-widest mb-3 mt-5 px-3 py-1.5 rounded-lg border"
                   style={{
-                    fontSize: `${Math.max(13, Math.round(appearance.fontSize * 0.42))}px`,
+                    fontSize: `${Math.max(13, Math.round(appearance.fontSize * 0.4))}px`,
                     color: appearance.accentColor,
-                    borderColor: `${appearance.accentColor}40`,
+                    borderColor: `${appearance.accentColor}45`,
+                    backgroundColor: `${appearance.accentColor}14`,
+                  }}
+                >
+                  {block.title}
+                </div>
+              );
+            }
+
+            if (block.kind === 'subsection') {
+              return (
+                <div
+                  key={block.id}
+                  className="inline-block font-semibold uppercase tracking-wider mb-1.5 mt-4 px-2 py-0.5 rounded-md border"
+                  style={{
+                    fontSize: `${Math.max(11, Math.round(appearance.fontSize * 0.34))}px`,
+                    color: appearance.textColor,
+                    opacity: 0.68,
+                    borderColor: lightSurface
+                      ? 'rgba(35, 26, 20, 0.2)'
+                      : 'rgba(251, 246, 238, 0.22)',
+                    backgroundColor: lightSurface
+                      ? 'rgba(35, 26, 20, 0.06)'
+                      : 'rgba(251, 246, 238, 0.07)',
                   }}
                 >
                   {block.title}
@@ -996,11 +1019,28 @@ export const PrompterApp: React.FC = () => {
                   }
 
                   const isEmphasis = seg.kind === 'emphasis';
+                  const isPlaceholder = seg.kind === 'placeholder';
                   return (
                     <span
                       key={idx}
-                      className={isEmphasis ? 'font-bold' : undefined}
-                      style={isEmphasis ? { color: appearance.accentColor } : undefined}
+                      className={
+                        isEmphasis
+                          ? 'font-bold'
+                          : isPlaceholder
+                          ? 'inline-block px-1.5 mx-0.5 rounded-md border border-dashed font-semibold'
+                          : undefined
+                      }
+                      style={
+                        isEmphasis
+                          ? { color: appearance.accentColor }
+                          : isPlaceholder
+                          ? {
+                              color: appearance.accentColor,
+                              borderColor: `${appearance.accentColor}75`,
+                              backgroundColor: `${appearance.accentColor}16`,
+                            }
+                          : undefined
+                      }
                     >
                       {seg.parts.map((part, pIdx) => {
                         if (part.wordIndex === null) {

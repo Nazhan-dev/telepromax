@@ -12,10 +12,12 @@ export interface RenderedWordPart {
 export type InlineSegment =
   | { kind: 'text'; text: string; parts: RenderedWordPart[] }
   | { kind: 'emphasis'; text: string; parts: RenderedWordPart[] }
+  | { kind: 'placeholder'; text: string; parts: RenderedWordPart[] }
   | { kind: 'cue'; text: string };
 
 export type ScriptBlock =
   | { kind: 'section'; id: string; title: string; startWordIndex: number }
+  | { kind: 'subsection'; id: string; title: string; startWordIndex: number }
   | { kind: 'paragraph'; id: string; segments: InlineSegment[] }
   | { kind: 'spacer'; id: string };
 
@@ -30,10 +32,27 @@ export interface ParsedScript {
   sections: SectionMarker[];
   spokenWords: SpokenWordToken[];
   spokenWordCount: number;
+  placeholders: string[];
 }
 
-const INLINE_TOKEN_RE = /(\*\*[^*]+\*\*|\[[^\]]+\])/g;
+const INLINE_TOKEN_RE = /(\*\*[^*]+\*\*|\[[^\]]+\]|\{[^}]+\})/g;
 const WORD_SPLIT_RE = /(\S+|\s+)/g;
+const PLAIN_PLACEHOLDER_RE =
+  /\b(?:(?:Group\s+)?Member\s+\d+(?:\s*['’]s)?\s+Name|(?:Name|Speaker|Presenter|Student)\s+\d+(?:\s*['’]s\s+Name)?|Your\s+Name)\b/g;
+
+function scanPlainPlaceholders(
+  line: string,
+  placeholderSet: Set<string>,
+  placeholders: string[]
+) {
+  for (const match of line.matchAll(PLAIN_PLACEHOLDER_RE)) {
+    const label = match[0].trim();
+    if (label && !placeholderSet.has(label)) {
+      placeholderSet.add(label);
+      placeholders.push(label);
+    }
+  }
+}
 
 export function normalizeWord(raw: string): string {
   return raw
@@ -65,7 +84,9 @@ function tokenizeParts(
 
 function parseInline(
   line: string,
-  spokenWords: SpokenWordToken[]
+  spokenWords: SpokenWordToken[],
+  placeholderSet: Set<string>,
+  placeholders: string[]
 ): InlineSegment[] {
   const segments: InlineSegment[] = [];
   let lastIdx = 0;
@@ -88,6 +109,19 @@ function parseInline(
         text: inner,
         parts: tokenizeParts(inner, spokenWords),
       });
+    } else if (token.startsWith('{') && token.endsWith('}')) {
+      const inner = token.slice(1, -1).trim();
+      if (inner) {
+        if (!placeholderSet.has(inner)) {
+          placeholderSet.add(inner);
+          placeholders.push(inner);
+        }
+        segments.push({
+          kind: 'placeholder',
+          text: inner,
+          parts: tokenizeParts(inner, spokenWords),
+        });
+      }
     } else if (token.startsWith('[') && token.endsWith(']')) {
       segments.push({ kind: 'cue', text: token.slice(1, -1).trim() });
     }
@@ -115,13 +149,29 @@ export function parseScript(content: string): ParsedScript {
   const blocks: ScriptBlock[] = [];
   const sections: SectionMarker[] = [];
   const spokenWords: SpokenWordToken[] = [];
+  const placeholderSet = new Set<string>();
+  const placeholders: string[] = [];
   let sectionIdx = 0;
+  let subIdx = 0;
 
   lines.forEach((rawLine, i) => {
     const trimmed = rawLine.trim();
     if (!trimmed) {
       blocks.push({ kind: 'spacer', id: `sp-${i}` });
       return;
+    }
+
+    if (trimmed.startsWith('##')) {
+      const title = trimmed.replace(/^#+\s*/, '').trim();
+      if (title) {
+        blocks.push({
+          kind: 'subsection',
+          id: `sub-${subIdx++}`,
+          title,
+          startWordIndex: spokenWords.length,
+        });
+        return;
+      }
     }
 
     if (trimmed.startsWith('#')) {
@@ -135,7 +185,8 @@ export function parseScript(content: string): ParsedScript {
       }
     }
 
-    const segments = parseInline(rawLine, spokenWords);
+    const segments = parseInline(rawLine, spokenWords, placeholderSet, placeholders);
+    scanPlainPlaceholders(rawLine, placeholderSet, placeholders);
     blocks.push({
       kind: 'paragraph',
       id: `p-${i}`,
@@ -148,6 +199,7 @@ export function parseScript(content: string): ParsedScript {
     sections,
     spokenWords,
     spokenWordCount: spokenWords.length,
+    placeholders,
   };
 }
 

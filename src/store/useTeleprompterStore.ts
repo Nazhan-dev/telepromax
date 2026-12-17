@@ -93,13 +93,13 @@ export const DEFAULT_VOICE_MODEL: VoiceModelInfo = {
 export const DEFAULT_AI: AiSettings = {
   provider: 'offline',
   geminiApiKey: '',
-  geminiModel: 'gemini-2.5-flash',
+  geminiModel: 'gemini-3.5-flash-lite',
   groqApiKey: '',
   groqModel: 'llama-3.3-70b-versatile',
-  style: 'clean',
+  style: 'preserve',
   addChapters: true,
-  addCues: true,
-  addEmphasis: true,
+  addCues: false,
+  addEmphasis: false,
   targetMinutes: 0,
 };
 
@@ -199,8 +199,13 @@ interface TeleprompterStore {
   updatePlayback: (patch: Partial<PlaybackSettings>) => void;
   updateVoice: (patch: Partial<VoiceSettings>) => void;
   updateAi: (patch: Partial<AiSettings>) => void;
-  applyOrganizedScript: (newContent: string, newTitle?: string | null) => void;
+  applyOrganizedScript: (
+    newContent: string,
+    newTitle?: string | null,
+    extractedPlaceholders?: string[]
+  ) => void;
   undoLastOrganize: () => void;
+  replacePlaceholder: (placeholderName: string, replacement: string) => void;
   adjustWpm: (delta: number) => void;
 
   sendPlaybackCommand: (cmd: PlaybackCommand) => Promise<void>;
@@ -250,9 +255,16 @@ export const useTeleprompterStore = create<TeleprompterStore>((set, get) => ({
           await saveAiApiKey('groq', legacyGroq).catch(() => {});
         }
 
+        const savedModel = saved.ai?.geminiModel ?? '';
+        const needsModelMigration =
+          savedModel === 'gemini-2.5-flash' || savedModel === 'gemini-2.0-flash';
+
         const sanitizedAi: AiSettings = {
           ...DEFAULT_AI,
           ...(saved.ai ?? {}),
+          geminiModel: needsModelMigration || !savedModel
+            ? DEFAULT_AI.geminiModel
+            : savedModel,
           geminiApiKey: '',
           groqApiKey: '',
         };
@@ -270,7 +282,7 @@ export const useTeleprompterStore = create<TeleprompterStore>((set, get) => ({
           hydrated: true,
         });
 
-        if (legacyGemini || legacyGroq) {
+        if (legacyGemini || legacyGroq || needsModelMigration) {
           void get().persist();
         }
         void get().refreshAiKeyStatus();
@@ -552,7 +564,7 @@ export const useTeleprompterStore = create<TeleprompterStore>((set, get) => ({
     schedulePersist(get().persist);
   },
 
-  applyOrganizedScript: (newContent, newTitle) => {
+  applyOrganizedScript: (newContent, newTitle, extractedPlaceholders) => {
     const { scripts, activeScriptId } = get();
     const current = scripts.find((s) => s.id === activeScriptId);
     if (!current) return;
@@ -569,6 +581,7 @@ export const useTeleprompterStore = create<TeleprompterStore>((set, get) => ({
               ...item,
               content: newContent,
               title: newTitle && newTitle.trim() ? newTitle.trim() : item.title,
+              detectedPlaceholders: extractedPlaceholders ?? item.detectedPlaceholders,
               updatedAt: Date.now(),
             }
           : item
@@ -590,11 +603,42 @@ export const useTeleprompterStore = create<TeleprompterStore>((set, get) => ({
               ...item,
               title: lastUndoSnapshot.title,
               content: lastUndoSnapshot.content,
+              detectedPlaceholders: undefined,
               updatedAt: Date.now(),
             }
           : item
       ),
       lastUndoSnapshot: null,
+    });
+    void get().broadcastSync();
+    schedulePersist(get().persist);
+  },
+
+  replacePlaceholder: (placeholderName, replacement) => {
+    const cleanReplacement = replacement.trim();
+    if (!cleanReplacement) return;
+    const { scripts, activeScriptId } = get();
+    const current = scripts.find((s) => s.id === activeScriptId);
+    if (!current) return;
+
+    const escaped = placeholderName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`(?:\\{\\s*${escaped}\\s*\\}|\\[\\s*${escaped}\\s*\\]|\\b${escaped}\\b)`, 'g');
+    const updatedContent = current.content.replace(regex, cleanReplacement);
+    if (updatedContent === current.content) return;
+
+    set({
+      scripts: scripts.map((item) =>
+        item.id === activeScriptId
+          ? {
+              ...item,
+              content: updatedContent,
+              detectedPlaceholders: (item.detectedPlaceholders ?? []).filter(
+                (p) => p !== placeholderName
+              ),
+              updatedAt: Date.now(),
+            }
+          : item
+      ),
     });
     void get().broadcastSync();
     schedulePersist(get().persist);

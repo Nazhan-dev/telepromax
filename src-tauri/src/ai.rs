@@ -280,6 +280,49 @@ pub fn clear_ai_api_key(app: AppHandle, provider: String) -> Result<AiKeyStatus,
 }
 
 fn build_prompts(req: &AiOrganizeRequest) -> (String, String) {
+    let custom_rule = if req.custom_prompt.trim().is_empty() {
+        String::new()
+    } else {
+        format!("\nAdditional user instruction: {}", req.custom_prompt.trim())
+    };
+
+    if req.style == "preserve" {
+        let cues_rule = if req.add_cues {
+            "- You may insert brief `[PAUSE]` cues at major slide transitions."
+        } else {
+            "- Do NOT insert extra stage cues like `[PAUSE]` or `[SMILE]`."
+        };
+        let emphasis_rule = if req.add_emphasis {
+            "- You may wrap key figures in `**bold**` sparingly."
+        } else {
+            "- Do NOT add extra `**bold**` markers."
+        };
+
+        let system_prompt = format!(
+            "You are an expert presentation teleprompter formatter.\n\
+             STRICT VERBATIM RULE: Do NOT rewrite, paraphrase, summarize, add, or delete ANY spoken words, names, numbers, or inline citations (such as `(2026)`). Keep every spoken sentence 100% word-for-word identical to the original.\n\
+             Your ONLY job is to separate slides, sub-sections, placeholders, and spoken content cleanly for TeleproMax:\n\
+             - Convert slide or part headers (e.g. `[SLIDE 2 — INTRODUCTION & BACKGROUND | 0:38–2:25]`) into `# Slide 2 — Introduction & Background (0:38–2:25)`. If opening text before Slide 2 lacks a header, add `# Slide 1 — Opening & Introduction` at the top.\n\
+             - Convert standalone parenthetical topic labels on their own line (e.g. `(Why Sleep Matters)`, `(Classroom Impact)`, `(Study Focus)`) into `## Subtopic` headings.\n\
+             - Remove disturbing square brackets from inline placeholders inside spoken sentences (e.g. `[Name 1]` -> `Name 1`, `[Member 2’s Name]` -> `Member 2’s Name`) so spoken sentences read cleanly without deleting any words.\n\
+             {cues_rule}\n\
+             {emphasis_rule}\n\
+             - Separate every `#` slide header, `##` sub-section, and spoken paragraph cleanly with blank lines.\n\
+             - Output ONLY the formatted script text — no commentary and no wrapping code fences.{custom_rule}"
+        );
+
+        let user_prompt = format!(
+            "Script Title: {}\n\nRaw Presentation Script:\n{}",
+            if req.title.trim().is_empty() {
+                "Untitled Script"
+            } else {
+                req.title.trim()
+            },
+            req.content.trim()
+        );
+        return (system_prompt, user_prompt);
+    }
+
     let style_guide = match req.style.as_str() {
         "conversational" => {
             "Rewrite into a warm, natural, conversational spoken delivery as if speaking directly to one person on camera."
@@ -296,7 +339,7 @@ fn build_prompts(req: &AiOrganizeRequest) -> (String, String) {
     };
 
     let chapters_rule = if req.add_chapters {
-        "- Group logical sections with `# Chapter Title` headings on their own line."
+        "- Group logical slides/sections with `# Slide / Chapter Title` headings and `## Sub-section` headings where helpful."
     } else {
         "- Do not add `#` headings unless they are already present."
     };
@@ -323,17 +366,12 @@ fn build_prompts(req: &AiOrganizeRequest) -> (String, String) {
         "- Keep roughly the same overall length and cover all key points from the input.".to_string()
     };
 
-    let custom_rule = if req.custom_prompt.trim().is_empty() {
-        String::new()
-    } else {
-        format!("\nAdditional user instruction: {}", req.custom_prompt.trim())
-    };
-
     let system_prompt = format!(
         "You are an expert broadcast teleprompter script editor.\n\
          {style_guide}\n\
          Formatting rules for TeleproMax:\n\
          - Break text into short, breath-friendly spoken paragraphs (1-2 sentences each, separated by blank lines).\n\
+         - Remove square brackets from inline placeholders like `[Name 1]` -> `Name 1`.\n\
          - Write spoken prose, never bullet lists or markdown tables.\n\
          {chapters_rule}\n\
          {cues_rule}\n\
@@ -374,7 +412,12 @@ fn escape_curl_config_value(val: &str) -> String {
     val.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-fn run_curl_post(url: &str, headers: &[(&str, &str)], payload_path: &PathBuf) -> Result<String, String> {
+fn run_curl_request(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    payload_path: Option<&PathBuf>,
+) -> Result<String, String> {
     let mut config_lines = String::new();
     for (k, v) in headers {
         if k.contains('\r') || k.contains('\n') || v.contains('\r') || v.contains('\n') {
@@ -387,19 +430,20 @@ fn run_curl_post(url: &str, headers: &[(&str, &str)], payload_path: &PathBuf) ->
         ));
     }
 
-    let payload_arg = format!("@{}", payload_path.to_string_lossy());
-    let args = [
-        "-sS",
-        "-X",
-        "POST",
-        "--max-time",
-        "45",
-        "--config",
-        "-",
-        "--data-binary",
-        &payload_arg,
-        url,
+    let mut args = vec![
+        "-sS".to_string(),
+        "-X".to_string(),
+        method.to_string(),
+        "--max-time".to_string(),
+        "45".to_string(),
+        "--config".to_string(),
+        "-".to_string(),
     ];
+    if let Some(p) = payload_path {
+        args.push("--data-binary".to_string());
+        args.push(format!("@{}", p.to_string_lossy()));
+    }
+    args.push(url.to_string());
 
     #[cfg(windows)]
     let mut child = {
@@ -407,7 +451,7 @@ fn run_curl_post(url: &str, headers: &[(&str, &str)], payload_path: &PathBuf) ->
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         Command::new("curl.exe")
             .creation_flags(CREATE_NO_WINDOW)
-            .args(args)
+            .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -417,7 +461,7 @@ fn run_curl_post(url: &str, headers: &[(&str, &str)], payload_path: &PathBuf) ->
 
     #[cfg(not(windows))]
     let mut child = Command::new("curl")
-        .args(args)
+        .args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -445,6 +489,118 @@ fn run_curl_post(url: &str, headers: &[(&str, &str)], payload_path: &PathBuf) ->
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
+fn resolve_effective_key(app: &AppHandle, provider: &str, inline_key: &str) -> Result<String, String> {
+    if !inline_key.trim().is_empty() {
+        return Ok(inline_key.trim().to_string());
+    }
+    let vault = load_vault(app)?;
+    decrypt_provider_key(&vault, provider)?.ok_or_else(|| {
+        "No API key saved yet. Paste and save your free key in the AI Organizer panel first."
+            .to_string()
+    })
+}
+
+#[tauri::command]
+pub async fn list_ai_models(
+    app: AppHandle,
+    provider: String,
+    api_key: String,
+) -> Result<Vec<String>, String> {
+    let prov = provider.trim().to_lowercase();
+    if prov != "gemini" && prov != "groq" {
+        return Err(format!("Unsupported AI provider: {provider}"));
+    }
+    let key = resolve_effective_key(&app, &prov, &api_key)?;
+
+    let prov_blocking = prov.clone();
+    let raw = tauri::async_runtime::spawn_blocking(move || match prov_blocking.as_str() {
+        "gemini" => run_curl_request(
+            "GET",
+            "https://generativelanguage.googleapis.com/v1beta/models",
+            &[("x-goog-api-key", &key)],
+            None,
+        ),
+        "groq" => {
+            let auth = format!("Bearer {key}");
+            run_curl_request(
+                "GET",
+                "https://api.groq.com/openai/v1/models",
+                &[("Authorization", &auth)],
+                None,
+            )
+        }
+        _ => Err("Invalid provider".to_string()),
+    })
+    .await
+    .map_err(|e| format!("Model discovery task interrupted: {e}"))??;
+
+    let parsed: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("Invalid JSON from models endpoint: {e}"))?;
+
+    if let Some(err_msg) = parsed
+        .get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(|m| m.as_str())
+    {
+        return Err(format!("AI API error: {err_msg}"));
+    }
+
+    let mut models: Vec<String> = Vec::new();
+    if prov == "gemini" {
+        if let Some(items) = parsed.get("models").and_then(|m| m.as_array()) {
+            for item in items {
+                let Some(raw_name) = item.get("name").and_then(|n| n.as_str()) else {
+                    continue;
+                };
+                let id = raw_name.strip_prefix("models/").unwrap_or(raw_name);
+                if !id.starts_with("gemini-") {
+                    continue;
+                }
+                let lower = id.to_lowercase();
+                if lower.contains("embedding")
+                    || lower.contains("imagen")
+                    || lower.contains("tts")
+                    || lower.contains("aqa")
+                    || lower.contains("veo")
+                {
+                    continue;
+                }
+                let supports_generate = item
+                    .get("supportedGenerationMethods")
+                    .and_then(|m| m.as_array())
+                    .map(|arr| arr.iter().any(|v| v.as_str() == Some("generateContent")))
+                    .unwrap_or(false);
+                if supports_generate {
+                    models.push(id.to_string());
+                }
+            }
+        }
+        models.sort();
+        // Put gemini-3.5-flash-lite at the top when present
+        if let Some(pos) = models.iter().position(|m| m == "gemini-3.5-flash-lite") {
+            let preferred = models.remove(pos);
+            models.insert(0, preferred);
+        }
+    } else if let Some(items) = parsed.get("data").and_then(|d| d.as_array()) {
+        for item in items {
+            let Some(id) = item.get("id").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let lower = id.to_lowercase();
+            if lower.contains("whisper") || lower.contains("tts") || lower.contains("guard") {
+                continue;
+            }
+            models.push(id.to_string());
+        }
+        models.sort();
+    }
+
+    if models.is_empty() {
+        return Err("No compatible text models were returned for this API key.".to_string());
+    }
+    Ok(models)
+}
+
 #[tauri::command]
 pub async fn organize_script_with_ai(
     app: AppHandle,
@@ -456,15 +612,7 @@ pub async fn organize_script_with_ai(
     }
 
     // Use draft key if typed, otherwise decrypt securely from the Windows DPAPI vault
-    let api_key = if !request.api_key.trim().is_empty() {
-        request.api_key.trim().to_string()
-    } else {
-        let vault = load_vault(&app)?;
-        decrypt_provider_key(&vault, &provider)?.ok_or_else(|| {
-            "No API key saved yet. Paste and save your free key in the AI Organizer panel first."
-                .to_string()
-        })?
-    };
+    let api_key = resolve_effective_key(&app, &provider, &request.api_key)?;
 
     if request.content.trim().is_empty() {
         return Err("Your script is empty — paste some notes or draft text first.".to_string());
@@ -481,10 +629,14 @@ pub async fn organize_script_with_ai(
 
     let (url, payload_value) = match provider.as_str() {
         "gemini" => {
-            let model = if request.model.trim().is_empty() {
-                "gemini-2.5-flash"
+            let trimmed_model = request.model.trim();
+            let model = if trimmed_model.is_empty()
+                || trimmed_model == "gemini-2.5-flash"
+                || trimmed_model == "gemini-2.0-flash"
+            {
+                "gemini-3.5-flash-lite"
             } else {
-                request.model.trim()
+                trimmed_model
             };
             let url = format!(
                 "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -531,23 +683,25 @@ pub async fn organize_script_with_ai(
     let tmp_for_blocking = tmp_path.clone();
     let provider_for_blocking = provider.clone();
     let raw_response = tauri::async_runtime::spawn_blocking(move || match provider_for_blocking.as_str() {
-        "gemini" => run_curl_post(
+        "gemini" => run_curl_request(
+            "POST",
             &url,
             &[
                 ("Content-Type", "application/json"),
                 ("x-goog-api-key", &api_key),
             ],
-            &tmp_for_blocking,
+            Some(&tmp_for_blocking),
         ),
         "groq" => {
             let auth = format!("Bearer {api_key}");
-            run_curl_post(
+            run_curl_request(
+                "POST",
                 &url,
                 &[
                     ("Content-Type", "application/json"),
                     ("Authorization", &auth),
                 ],
-                &tmp_for_blocking,
+                Some(&tmp_for_blocking),
             )
         }
         _ => Err("Invalid provider".to_string()),

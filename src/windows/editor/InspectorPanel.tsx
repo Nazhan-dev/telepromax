@@ -35,6 +35,7 @@ import {
   downloadVoiceModel,
   getVoiceModelInfo,
   importVoiceModel,
+  listAiModels,
   listMonitors,
   saveAiApiKey,
   setAlwaysOnTop,
@@ -128,6 +129,11 @@ export const InspectorPanel: React.FC = () => {
   const [keyDraft, setKeyDraft] = useState('');
   const [savingKey, setSavingKey] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
+  const [fetchedModels, setFetchedModels] = useState<{ gemini: string[]; groq: string[] }>({
+    gemini: [],
+    groq: [],
+  });
+  const [loadingModels, setLoadingModels] = useState(false);
 
   useEffect(() => {
     void listAudioInputDevices().then(setMics);
@@ -269,6 +275,25 @@ export const InspectorPanel: React.FC = () => {
     }
   };
 
+  const handleFetchModels = async () => {
+    if (ai.provider === 'offline') return;
+    const provider = ai.provider;
+    setAiError(null);
+    setLoadingModels(true);
+    try {
+      const list = await listAiModels(provider, keyDraft.trim());
+      setFetchedModels((prev) => ({ ...prev, [provider]: list }));
+      const current = provider === 'gemini' ? ai.geminiModel : ai.groqModel;
+      if (list.length > 0 && !list.includes(current)) {
+        updateAi(provider === 'gemini' ? { geminiModel: list[0] } : { groqModel: list[0] });
+      }
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingModels(false);
+    }
+  };
+
   const handleOrganizeScript = async () => {
     const active = scripts.find((s) => s.id === activeScriptId) ?? scripts[0];
     if (!active) return;
@@ -295,7 +320,11 @@ export const InspectorPanel: React.FC = () => {
         customPrompt,
       });
 
-      applyOrganizedScript(outcome.organizedContent, outcome.suggestedTitle);
+      applyOrganizedScript(
+        outcome.organizedContent,
+        outcome.suggestedTitle,
+        outcome.extractedPlaceholders
+      );
       const afterParsed = parseScript(outcome.organizedContent);
       const providerLabel =
         outcome.usedProvider === 'offline'
@@ -1356,32 +1385,54 @@ export const InspectorPanel: React.FC = () => {
                     </div>
 
                     <div>
-                      <label className="block text-[11px] font-medium text-[#5e4d40] mb-1">
-                        Model
-                      </label>
-                      {isGemini ? (
-                        <select
-                          value={ai.geminiModel}
-                          onChange={(e) => updateAi({ geminiModel: e.target.value })}
-                          className="w-full px-2.5 py-1.5 rounded-xl bg-[#fbf6ee] border border-[#e4d6c4] text-xs font-medium text-[#231a14]"
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[11px] font-medium text-[#5e4d40]">
+                          Model
+                        </label>
+                        <button
+                          type="button"
+                          disabled={loadingModels}
+                          onClick={() => void handleFetchModels()}
+                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#c25934] hover:underline disabled:opacity-50 cursor-pointer"
+                          title="Fetch live available models from your API key"
                         >
-                          <option value="gemini-2.5-flash">gemini-2.5-flash (Recommended)</option>
-                          <option value="gemini-2.0-flash">gemini-2.0-flash</option>
-                        </select>
-                      ) : (
-                        <select
-                          value={ai.groqModel}
-                          onChange={(e) => updateAi({ groqModel: e.target.value })}
-                          className="w-full px-2.5 py-1.5 rounded-xl bg-[#fbf6ee] border border-[#e4d6c4] text-xs font-medium text-[#231a14]"
-                        >
-                          <option value="llama-3.3-70b-versatile">
-                            llama-3.3-70b-versatile (Recommended)
-                          </option>
-                          <option value="llama-3.1-8b-instant">
-                            llama-3.1-8b-instant (Ultra Fast)
-                          </option>
-                        </select>
-                      )}
+                          <RefreshCw className={`w-2.5 h-2.5 ${loadingModels ? 'animate-spin' : ''}`} />
+                          {loadingModels ? 'Checking...' : 'Refresh Models'}
+                        </button>
+                      </div>
+                      {(() => {
+                        const defaultOptions = isGemini
+                          ? ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash']
+                          : ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'openai/gpt-oss-20b'];
+                        const liveList = isGemini ? fetchedModels.gemini : fetchedModels.groq;
+                        const activeModel = isGemini ? ai.geminiModel : ai.groqModel;
+                        const options = Array.from(
+                          new Set([...(liveList.length > 0 ? liveList : defaultOptions), activeModel].filter(Boolean))
+                        );
+
+                        return (
+                          <select
+                            value={activeModel}
+                            onChange={(e) =>
+                              updateAi(
+                                isGemini
+                                  ? { geminiModel: e.target.value }
+                                  : { groqModel: e.target.value }
+                              )
+                            }
+                            aria-label="AI model"
+                            className="w-full px-2.5 py-1.5 rounded-xl bg-[#fbf6ee] border border-[#e4d6c4] text-xs font-medium text-[#231a14]"
+                          >
+                            {options.map((m) => (
+                              <option key={m} value={m}>
+                                {m === 'gemini-3.5-flash-lite' || m === 'llama-3.3-70b-versatile'
+                                  ? `${m} (Recommended)`
+                                  : m}
+                              </option>
+                            ))}
+                          </select>
+                        );
+                      })()}
                     </div>
 
                     <p className="text-[10px] text-[#8a7868] leading-relaxed">
@@ -1398,6 +1449,31 @@ export const InspectorPanel: React.FC = () => {
                 <div className="text-[11px] font-bold uppercase tracking-wider text-[#5e4d40]">
                   Delivery Style &amp; Cues
                 </div>
+
+                <button
+                  onClick={() => updateAi({ style: 'preserve' })}
+                  className={`card-tactile w-full text-left p-2.5 rounded-xl border cursor-pointer ${
+                    ai.style === 'preserve'
+                      ? 'bg-[#faeae2] border-[#c25934] shadow-xs'
+                      : 'bg-[#fbf6ee] border-[#e4d6c4] hover:bg-[#fffdf9]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span
+                      className={`text-[11px] font-bold ${
+                        ai.style === 'preserve' ? 'text-[#c25934]' : 'text-[#231a14]'
+                      }`}
+                    >
+                      Exact Words (Preserve)
+                    </span>
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#e3f2eb] text-[#25684b]">
+                      Verbatim
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-[#5e4d40] mt-0.5 leading-snug">
+                    Separates Slides (#) &amp; Subtopics (##), cleans brackets, and flags placeholders without changing your words.
+                  </p>
+                </button>
 
                 <div className="grid grid-cols-2 gap-1.5">
                   {(

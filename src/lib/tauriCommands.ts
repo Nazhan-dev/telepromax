@@ -105,3 +105,10 @@ export async function saveAiApiKey(
 export async function clearAiApiKey(provider: 'gemini' | 'groq'): Promise<AiKeyStatus> {
   return invoke<AiKeyStatus>('clear_ai_api_key', { provider });
 }
+
+export async function listAiModels(
+  provider: 'gemini' | 'groq',
+  apiKey = ''
+): Promise<string[]> {
+  return invoke<string[]>('list_ai_models', { provider, apiKey });
+}

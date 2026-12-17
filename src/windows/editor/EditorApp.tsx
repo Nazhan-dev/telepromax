@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { save } from '@tauri-apps/plugin-dialog';
 import { writeTextFile } from '@tauri-apps/plugin-fs';
@@ -8,6 +8,10 @@ import {
   Eye,
   EyeOff,
   Gauge,
+  Heading1,
+  Heading2,
+  Highlighter,
+  Loader2,
   Lock,
   Mic,
   Minus,
@@ -17,11 +21,19 @@ import {
   RotateCcw,
   Shield,
   ShieldOff,
+  Smile,
+  Slash,
+  Tag,
   Timer,
   Unlock,
+  UserPlus,
+  Wand2,
+  Wind,
+  X,
 } from 'lucide-react';
 import { useTeleprompterStore } from '../../store/useTeleprompterStore';
 import { estimateDurationSeconds, formatDuration, parseScript } from '../../engine/scriptParser';
+import { organizeScriptSmart } from '../../engine/scriptOrganizer';
 import {
   getNativeState,
   getVoiceModelInfo,
@@ -35,6 +47,82 @@ import { VoiceWaveBars } from '../../components/VoiceWaveBars';
 import { ScriptSidebar } from './ScriptSidebar';
 import { InspectorPanel } from './InspectorPanel';
 
+interface SlashCommandItem {
+  id: string;
+  trigger: string;
+  title: string;
+  description: string;
+  snippet: string;
+  badgeColor: string;
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+const SLASH_COMMANDS: SlashCommandItem[] = [
+  {
+    id: 'slide',
+    trigger: '/slide',
+    title: 'Slide / Chapter',
+    description: 'Insert a major slide divider (#) for quick jumping',
+    snippet: '\n# Slide — Title\n',
+    badgeColor: 'bg-[#faeae2] text-[#c25934]',
+    icon: Heading1,
+  },
+  {
+    id: 'sub',
+    trigger: '/sub',
+    title: 'Sub-section Label',
+    description: 'Add a non-spoken topic label (##) above a paragraph',
+    snippet: '\n## Subtopic\n',
+    badgeColor: 'bg-[#f4ece0] text-[#5e4d40]',
+    icon: Heading2,
+  },
+  {
+    id: 'pause',
+    trigger: '/pause',
+    title: 'Pause Cue',
+    description: 'Insert a [PAUSE] badge to remind you to pause',
+    snippet: ' [PAUSE] ',
+    badgeColor: 'bg-[#fdf2dc] text-[#9c610b]',
+    icon: Pause,
+  },
+  {
+    id: 'smile',
+    trigger: '/smile',
+    title: 'Smile Cue',
+    description: 'Insert a [SMILE] delivery reminder on screen',
+    snippet: ' [SMILE] ',
+    badgeColor: 'bg-[#fdf2dc] text-[#9c610b]',
+    icon: Smile,
+  },
+  {
+    id: 'breathe',
+    trigger: '/breathe',
+    title: 'Breathe Cue',
+    description: 'Insert a [BREATHE] cue to pace your delivery',
+    snippet: ' [BREATHE] ',
+    badgeColor: 'bg-[#e3f2eb] text-[#25684b]',
+    icon: Wind,
+  },
+  {
+    id: 'bold',
+    trigger: '/bold',
+    title: 'Highlight Words',
+    description: 'Emphasize key words (**text**) in accent color',
+    snippet: ' **highlight** ',
+    badgeColor: 'bg-[#faeae2] text-[#c25934]',
+    icon: Highlighter,
+  },
+  {
+    id: 'name',
+    trigger: '/name',
+    title: 'Name Placeholder',
+    description: 'Insert a fillable Name 1 slot you can replace later',
+    snippet: 'Name 1',
+    badgeColor: 'bg-[#fdf2dc] text-[#8a5305]',
+    icon: UserPlus,
+  },
+];
+
 export const EditorApp: React.FC = () => {
   const {
     hydrated,
@@ -42,6 +130,8 @@ export const EditorApp: React.FC = () => {
     activeScriptId,
     playback,
     voice,
+    ai,
+    lastUndoSnapshot,
     voiceStatus,
     nativeState,
     progress,
@@ -54,12 +144,27 @@ export const EditorApp: React.FC = () => {
     setVoiceStatus,
     setVoiceModel,
     updateActiveScript,
+    applyOrganizedScript,
+    undoLastOrganize,
+    replacePlaceholder,
     updatePlayback,
     adjustWpm,
     sendPlaybackCommand,
   } = useTeleprompterStore();
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const slashMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const [quickOrganizing, setQuickOrganizing] = useState(false);
+  const [quickOrgError, setQuickOrgError] = useState<string | null>(null);
+  const [editingPlaceholder, setEditingPlaceholder] = useState<string | null>(null);
+  const [placeholderValue, setPlaceholderValue] = useState('');
+
+  // Notion-style "/" command menu state
+  const [slashOpen, setSlashOpen] = useState(false);
+  const [slashQuery, setSlashQuery] = useState('');
+  const [slashStartIdx, setSlashStartIdx] = useState<number | null>(null);
+  const [slashSelectedIdx, setSlashSelectedIdx] = useState(0);
 
   const activeScript = useMemo(
     () => scripts.find((s) => s.id === activeScriptId) ?? scripts[0] ?? null,
@@ -70,6 +175,38 @@ export const EditorApp: React.FC = () => {
     () => parseScript(activeScript?.content ?? ''),
     [activeScript?.content]
   );
+
+  // Merge plain-text / curly placeholders + extracted Organize placeholders still present in text
+  const activePlaceholders = useMemo(() => {
+    const content = activeScript?.content ?? '';
+    const merged: string[] = [];
+    const seen = new Set<string>();
+
+    for (const p of parsed.placeholders) {
+      if (!seen.has(p)) {
+        seen.add(p);
+        merged.push(p);
+      }
+    }
+    for (const p of activeScript?.detectedPlaceholders ?? []) {
+      if (!seen.has(p) && content.includes(p)) {
+        seen.add(p);
+        merged.push(p);
+      }
+    }
+    return merged;
+  }, [activeScript?.content, activeScript?.detectedPlaceholders, parsed.placeholders]);
+
+  const filteredSlashCommands = useMemo(() => {
+    const q = slashQuery.trim().toLowerCase();
+    if (!q) return SLASH_COMMANDS;
+    return SLASH_COMMANDS.filter(
+      (c) =>
+        c.trigger.toLowerCase().includes(q) ||
+        c.title.toLowerCase().includes(q) ||
+        c.description.toLowerCase().includes(q)
+    );
+  }, [slashQuery]);
 
   const totalEstSeconds = useMemo(
     () => estimateDurationSeconds(parsed.spokenWordCount, playback.wpm),
@@ -121,19 +258,95 @@ export const EditorApp: React.FC = () => {
     };
   }, [broadcastSync, hydrate, setMonitors, setNativeState, setProgress, setVoiceModel, setVoiceStatus]);
 
-  const insertSnippet = (snippet: string) => {
+  // Close slash menu on outside click
+  useEffect(() => {
+    if (!slashOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (slashMenuRef.current && !slashMenuRef.current.contains(e.target as Node)) {
+        setSlashOpen(false);
+        setSlashStartIdx(null);
+        setSlashQuery('');
+      }
+    };
+    window.addEventListener('mousedown', onMouseDown);
+    return () => window.removeEventListener('mousedown', onMouseDown);
+  }, [slashOpen]);
+
+  const applySlashCommand = (cmd: SlashCommandItem) => {
     const ta = textareaRef.current;
-    if (!ta || !activeScript) return;
-    const start = ta.selectionStart ?? activeScript.content.length;
-    const end = ta.selectionEnd ?? activeScript.content.length;
+    if (!activeScript) return;
+
+    const cursorPos = ta?.selectionStart ?? activeScript.content.length;
+    const replaceStart = slashStartIdx !== null ? slashStartIdx : cursorPos;
+    const replaceEnd = slashStartIdx !== null ? cursorPos : ta?.selectionEnd ?? cursorPos;
+
     const next =
-      activeScript.content.slice(0, start) + snippet + activeScript.content.slice(end);
+      activeScript.content.slice(0, replaceStart) +
+      cmd.snippet +
+      activeScript.content.slice(replaceEnd);
+
     updateActiveScript({ content: next });
+    setSlashOpen(false);
+    setSlashStartIdx(null);
+    setSlashQuery('');
+    setSlashSelectedIdx(0);
+
     requestAnimationFrame(() => {
+      if (!ta) return;
       ta.focus();
-      const pos = start + snippet.length;
+      const pos = replaceStart + cmd.snippet.length;
       ta.setSelectionRange(pos, pos);
     });
+  };
+
+  const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const val = e.target.value;
+    const cursor = e.target.selectionStart ?? val.length;
+    updateActiveScript({ content: val });
+
+    // Detect Notion-style "/command" typed right at start of line or after whitespace
+    const beforeCursor = val.slice(0, cursor);
+    const match = beforeCursor.match(/(?:^|\s)(\/[a-z]*)$/i);
+    if (match) {
+      const slashToken = match[1];
+      const tokenStart = cursor - slashToken.length;
+      setSlashOpen(true);
+      setSlashStartIdx(tokenStart);
+      setSlashQuery(slashToken.slice(1));
+      setSlashSelectedIdx(0);
+    } else if (slashOpen && slashStartIdx !== null) {
+      setSlashOpen(false);
+      setSlashStartIdx(null);
+      setSlashQuery('');
+    }
+  };
+
+  const handleTextareaKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (!slashOpen) return;
+
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      setSlashOpen(false);
+      setSlashStartIdx(null);
+      setSlashQuery('');
+      return;
+    }
+
+    if (filteredSlashCommands.length === 0) return;
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setSlashSelectedIdx((idx) => (idx + 1) % filteredSlashCommands.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setSlashSelectedIdx(
+        (idx) => (idx - 1 + filteredSlashCommands.length) % filteredSlashCommands.length
+      );
+    } else if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault();
+      const chosen = filteredSlashCommands[slashSelectedIdx] ?? filteredSlashCommands[0];
+      if (chosen) applySlashCommand(chosen);
+    }
   };
 
   const handleExport = async () => {
@@ -148,6 +361,36 @@ export const EditorApp: React.FC = () => {
     } catch {
       // Cancelled
     }
+  };
+
+  const handleQuickOrganize = async () => {
+    if (!activeScript) return;
+    setQuickOrgError(null);
+    setQuickOrganizing(true);
+    try {
+      const outcome = await organizeScriptSmart({
+        title: activeScript.title,
+        content: activeScript.content,
+        wpm: playback.wpm,
+        ai,
+      });
+      applyOrganizedScript(
+        outcome.organizedContent,
+        outcome.suggestedTitle,
+        outcome.extractedPlaceholders
+      );
+    } catch (err) {
+      setQuickOrgError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setQuickOrganizing(false);
+    }
+  };
+
+  const applyPlaceholderFill = () => {
+    if (!editingPlaceholder || !placeholderValue.trim()) return;
+    replacePlaceholder(editingPlaceholder, placeholderValue.trim());
+    setEditingPlaceholder(null);
+    setPlaceholderValue('');
   };
 
   if (!hydrated) {
@@ -442,9 +685,9 @@ export const EditorApp: React.FC = () => {
 
         {/* Center Floating Paper Script Canvas */}
         <main className="flex-1 min-w-0 flex flex-col p-4 overflow-hidden">
-          <div className="flex-1 min-h-0 flex flex-col rounded-2xl bg-[#fffdf9] border border-[#e4d6c4] shadow-[var(--shadow-paper)] overflow-hidden">
-            {/* Script Title & Cue Helpers */}
-            <div className="px-6 py-4 border-b border-[#eee3d4] flex flex-wrap items-center justify-between gap-3 bg-[#fffdf9]">
+          <div className="relative flex-1 min-h-0 flex flex-col rounded-2xl bg-[#fffdf9] border border-[#e4d6c4] shadow-[var(--shadow-paper)] overflow-hidden">
+            {/* Clean Script Title Bar + Notion-style "/ Commands" + Export */}
+            <div className="px-6 py-3.5 border-b border-[#eee3d4] flex items-center justify-between gap-3 bg-[#fffdf9]">
               <input
                 type="text"
                 value={activeScript?.title ?? ''}
@@ -454,42 +697,118 @@ export const EditorApp: React.FC = () => {
                 className="flex-1 min-w-[200px] bg-transparent font-editorial text-2xl font-semibold tracking-tight text-[#231a14] placeholder-[#b9a896] focus:outline-none"
               />
 
-              <div className="flex items-center gap-1.5 text-[11px] font-medium">
+              <div className="relative flex items-center gap-1.5 text-xs font-medium">
                 <button
-                  onClick={() => insertSnippet('\n# New Section\n')}
-                  className="btn-tactile px-2.5 py-1.5 rounded-lg bg-[#f6efe4] hover:bg-[#ebe0d0] border border-[#e4d6c4] text-[#c25934] cursor-pointer"
+                  onClick={() => {
+                    setSlashStartIdx(null);
+                    setSlashQuery('');
+                    setSlashSelectedIdx(0);
+                    setSlashOpen((o) => !o);
+                  }}
+                  className={`btn-tactile flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold cursor-pointer ${
+                    slashOpen
+                      ? 'bg-[#faeae2] border-[#c25934]/50 text-[#c25934]'
+                      : 'bg-[#f6efe4] hover:bg-[#ebe0d0] border-[#e4d6c4] text-[#5e4d40] hover:text-[#231a14]'
+                  }`}
+                  title="Insert slides, cues, highlights, or placeholders (or type / in the editor)"
                 >
-                  + # Section
+                  <Slash className="w-3.5 h-3.5 text-[#c25934]" />
+                  <span>Commands</span>
                 </button>
-                <button
-                  onClick={() => insertSnippet(' [PAUSE] ')}
-                  className="btn-tactile px-2.5 py-1.5 rounded-lg bg-[#fdf2dc] hover:bg-[#fbe8c2] border border-[#e9cf9c] text-[#9c610b] cursor-pointer"
-                >
-                  + [PAUSE]
-                </button>
-                <button
-                  onClick={() => insertSnippet(' **emphasis** ')}
-                  className="btn-tactile px-2.5 py-1.5 rounded-lg bg-[#f6efe4] hover:bg-[#ebe0d0] border border-[#e4d6c4] text-[#231a14] font-semibold cursor-pointer"
-                >
-                  + **Bold**
-                </button>
+
                 <button
                   onClick={() => void handleExport()}
-                  className="btn-tactile p-1.5 rounded-lg bg-[#f6efe4] hover:bg-[#ebe0d0] border border-[#e4d6c4] text-[#5e4d40] hover:text-[#231a14] cursor-pointer"
+                  className="btn-tactile p-1.5 rounded-xl bg-[#f6efe4] hover:bg-[#ebe0d0] border border-[#e4d6c4] text-[#5e4d40] hover:text-[#231a14] cursor-pointer"
                   title="Export script as .md"
                   aria-label="Export script as Markdown"
                 >
                   <Download className="w-3.5 h-3.5" />
                 </button>
+
+                {/* Notion-style "/" Slash Command Popover */}
+                {slashOpen && (
+                  <div
+                    ref={slashMenuRef}
+                    role="menu"
+                    className="anim-dropdown absolute right-0 top-full mt-2 w-80 p-1.5 rounded-2xl bg-[#fffdf9] border border-[#d9c4ad] shadow-[var(--shadow-lift)] z-50"
+                  >
+                    <div className="px-2.5 py-1.5 flex items-center justify-between border-b border-[#eee3d4] mb-1">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#8a7868]">
+                        {slashQuery ? `Commands matching "/${slashQuery}"` : 'Insert Command'}
+                      </span>
+                      <span className="text-[10px] text-[#8a7868] font-mono-num">
+                        ↑↓ · Enter
+                      </span>
+                    </div>
+
+                    {filteredSlashCommands.length === 0 ? (
+                      <div className="px-3 py-3 text-xs text-[#8a7868] text-center">
+                        No matching command
+                      </div>
+                    ) : (
+                      <div className="max-h-72 overflow-y-auto space-y-0.5">
+                        {filteredSlashCommands.map((cmd, idx) => {
+                          const Icon = cmd.icon;
+                          const isSelected = idx === slashSelectedIdx;
+                          return (
+                            <button
+                              key={cmd.id}
+                              role="menuitem"
+                              onMouseEnter={() => setSlashSelectedIdx(idx)}
+                              onClick={() => applySlashCommand(cmd)}
+                              className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left transition cursor-pointer ${
+                                isSelected
+                                  ? 'bg-[#faeae2]/85 ring-1 ring-[#c25934]/35'
+                                  : 'hover:bg-[#f6efe4]'
+                              }`}
+                            >
+                              <span
+                                className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${cmd.badgeColor}`}
+                              >
+                                <Icon className="w-3.5 h-3.5" />
+                              </span>
+                              <div className="flex-1 min-w-0">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-xs font-semibold text-[#231a14]">
+                                    {cmd.title}
+                                  </span>
+                                  <kbd className="px-1.5 py-0.5 rounded bg-[#fbf6ee] border border-[#e4d6c4] font-mono-num text-[10px] font-semibold text-[#c25934]">
+                                    {cmd.trigger}
+                                  </kbd>
+                                </div>
+                                <div className="text-[10px] text-[#5e4d40] truncate mt-0.5">
+                                  {cmd.description}
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
+
+            {quickOrgError && (
+              <div className="px-6 py-2 bg-[#fbe8e8] border-b border-[#ba3b3b]/25 flex items-center justify-between text-xs text-[#8f2626]">
+                <span>{quickOrgError}</span>
+                <button
+                  onClick={() => setQuickOrgError(null)}
+                  className="p-0.5 hover:bg-[#ba3b3b]/15 rounded cursor-pointer"
+                  aria-label="Dismiss error"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
 
             {/* Quick-Jump Section Markers */}
             {parsed.sections.length > 0 && (
               <div className="px-6 py-2.5 border-b border-[#eee3d4] bg-[#fbf6ee]/65 flex items-center gap-1.5 overflow-x-auto">
                 <Bookmark className="w-3.5 h-3.5 text-[#c25934] shrink-0" />
                 <span className="text-[11px] font-medium text-[#8a7868] mr-1 shrink-0">
-                  Chapters:
+                  Slides / Chapters:
                 </span>
                 {parsed.sections.map((sec) => (
                   <button
@@ -505,39 +824,129 @@ export const EditorApp: React.FC = () => {
               </div>
             )}
 
+            {/* Quick-Fill Placeholders Bar (Name 1, Member 2's Name, etc.) */}
+            {activePlaceholders.length > 0 && (
+              <div className="px-6 py-2 border-b border-[#eee3d4] bg-[#fdf2dc]/45 flex flex-wrap items-center gap-1.5">
+                <Tag className="w-3.5 h-3.5 text-[#9c610b] shrink-0" />
+                <span className="text-[11px] font-medium text-[#8a5305] mr-1 shrink-0">
+                  Fill Placeholders ({activePlaceholders.length}):
+                </span>
+                {activePlaceholders.map((ph) =>
+                  editingPlaceholder === ph ? (
+                    <div
+                      key={ph}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#fffdf9] border border-[#c25934]"
+                    >
+                      <input
+                        type="text"
+                        autoFocus
+                        value={placeholderValue}
+                        onChange={(e) => setPlaceholderValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') applyPlaceholderFill();
+                          if (e.key === 'Escape') {
+                            setEditingPlaceholder(null);
+                            setPlaceholderValue('');
+                          }
+                        }}
+                        placeholder={`Replace "${ph}"...`}
+                        className="w-32 bg-transparent text-[11px] text-[#231a14] focus:outline-none"
+                      />
+                      <button
+                        onClick={applyPlaceholderFill}
+                        className="px-1.5 py-0.5 rounded-full bg-[#c25934] text-[#fffdf9] text-[10px] font-semibold cursor-pointer"
+                      >
+                        Apply
+                      </button>
+                      <button
+                        onClick={() => {
+                          setEditingPlaceholder(null);
+                          setPlaceholderValue('');
+                        }}
+                        className="text-[#8a7868] hover:text-[#231a14] cursor-pointer"
+                        aria-label="Cancel placeholder fill"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      key={ph}
+                      onClick={() => {
+                        setEditingPlaceholder(ph);
+                        setPlaceholderValue('');
+                      }}
+                      className="btn-tactile px-2.5 py-0.5 rounded-full bg-[#fffdf9] hover:bg-[#fdf2dc] border border-dashed border-[#c47e17]/55 text-[11px] font-medium text-[#8a5305] cursor-pointer"
+                      title={`Click to replace "${ph}" across this script`}
+                    >
+                      {ph}
+                    </button>
+                  )
+                )}
+              </div>
+            )}
+
             {/* Script Textarea */}
             <div className="flex-1 min-h-0 px-6 py-5 flex flex-col">
               <textarea
                 ref={textareaRef}
                 value={activeScript?.content ?? ''}
-                onChange={(e) => updateActiveScript({ content: e.target.value })}
-                placeholder="Write or paste your script here... Use # for chapters, [PAUSE] for stage cues, and **text** for emphasis."
+                onChange={handleTextareaChange}
+                onKeyDown={handleTextareaKeyDown}
+                placeholder="Write or paste your script here... Type / anytime for slides, cues, highlights, or placeholders."
                 spellCheck
                 aria-label="Script content"
                 className="flex-1 w-full resize-none bg-transparent text-[15px] leading-8 text-[#231a14] placeholder-[#b9a896] focus:outline-none select-text"
               />
             </div>
 
-            {/* Editor Footer Stats */}
-            <footer className="shrink-0 h-9 px-6 flex items-center justify-between border-t border-[#eee3d4] bg-[#fbf6ee]/75 text-[11px] text-[#8a7868]">
-              <div className="flex items-center gap-4 font-medium">
+            {/* Bottom Action & Stats Bar (with Organize Script below) */}
+            <footer className="shrink-0 h-12 px-6 flex items-center justify-between gap-3 border-t border-[#eee3d4] bg-[#fbf6ee]/85 text-[11px] text-[#8a7868]">
+              <div className="flex items-center gap-3.5 font-medium truncate">
                 <span>
                   <strong className="text-[#231a14] font-semibold">{parsed.spokenWordCount}</strong>{' '}
                   spoken words
                 </span>
                 <span>
                   <strong className="text-[#231a14] font-semibold">{parsed.sections.length}</strong>{' '}
-                  chapters
+                  slides
                 </span>
                 <span>
-                  Est. read time:{' '}
+                  Est.{' '}
                   <strong className="text-[#c25934] font-mono-num">
                     {formatDuration(totalEstSeconds)}
                   </strong>{' '}
                   @ {playback.wpm} WPM
                 </span>
+                <span className="hidden xl:inline text-[#a08f7e]">· Type / for commands</span>
               </div>
-              <span className="text-[#2e7d5b] font-medium">Auto-saved locally</span>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {lastUndoSnapshot && lastUndoSnapshot.scriptId === activeScriptId && (
+                  <button
+                    onClick={() => undoLastOrganize()}
+                    className="btn-tactile flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#fffdf9] hover:bg-[#ebe0d0] border border-[#e4d6c4] text-[#5e4d40] font-semibold cursor-pointer"
+                    title="Restore original script before Organize"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Undo
+                  </button>
+                )}
+
+                <button
+                  disabled={quickOrganizing}
+                  onClick={() => void handleQuickOrganize()}
+                  className="btn-tactile flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#c25934] hover:bg-[#a94a28] disabled:opacity-60 text-[#fffdf9] font-semibold text-xs shadow-[var(--shadow-accent)] cursor-pointer"
+                  title={`Clean & separate slides, subtopics, and placeholders (${ai.provider === 'offline' ? 'Instant Offline' : ai.provider.toUpperCase()} · ${ai.style})`}
+                >
+                  {quickOrganizing ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Wand2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>{quickOrganizing ? 'Organizing...' : 'Organize Script'}</span>
+                </button>
+              </div>
             </footer>
           </div>
         </main>

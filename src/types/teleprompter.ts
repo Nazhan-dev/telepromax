@@ -20,11 +20,12 @@ export interface ScriptItem {
   content: string;
   updatedAt: number;
   folderId?: string | null;
+  detectedPlaceholders?: string[];
 }
 
 export type AiProvider = 'offline' | 'gemini' | 'groq';
 
-export type AiOrganizeStyle = 'clean' | 'conversational' | 'punchy' | 'formal';
+export type AiOrganizeStyle = 'preserve' | 'clean' | 'conversational' | 'punchy' | 'formal';
 
 export interface AiSettings {
   provider: AiProvider;
